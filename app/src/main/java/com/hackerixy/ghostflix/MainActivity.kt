@@ -2,19 +2,28 @@ package com.hackerixy.ghostflix
 
 import android.app.DownloadManager
 import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.view.Gravity
+import android.view.View
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
-import android.webkit.SafeBrowsingResponse
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -22,28 +31,43 @@ import java.net.URLConnection
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private lateinit var root: FrameLayout
     private lateinit var webView: WebView
     private lateinit var progress: ProgressBar
+    private lateinit var content: FrameLayout
     private val home = "https://ghostflix.st/"
-
-    // Conservative blocklist: only known advertising/tracking endpoints.
-    private val blockedHosts = setOf(
-        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
-        "adservice.google.com", "adnxs.com", "popads.net", "popcash.net",
-        "exoclick.com", "propellerads.com", " taboola.com".trim(),
-        "outbrain.com", "scorecardresearch.com", "imasdk.googleapis.com"
-    )
+    private val blockedHosts = setOf("doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com", "adnxs.com", "popads.net", "popcash.net", "exoclick.com", "propellerads.com", "outbrain.com", "scorecardresearch.com")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = FrameLayout(this)
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
-        progress.max = 100
-        webView = WebView(this)
-        root.addView(webView, FrameLayout.LayoutParams(-1, -1))
-        root.addView(progress, FrameLayout.LayoutParams(-1, dp(3)))
+        root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(8, 9, 18)) }
+        content = FrameLayout(this)
+        root.addView(content, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
+        showSplash()
+        setupBrowser()
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (content.getChildAt(0)?.tag == "downloads") showBrowser()
+                else if (::webView.isInitialized && webView.canGoBack()) webView.goBack()
+                else finish()
+            }
+        })
+    }
 
+    private fun showSplash() {
+        val splash = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.rgb(8, 9, 18)); alpha = 0f }
+        splash.addView(TextView(this).apply { text = "G▶F"; textSize = 62f; setTextColor(Color.rgb(174, 91, 255)); typeface = Typeface.create("sans-serif-black", Typeface.BOLD); gravity = Gravity.CENTER })
+        splash.addView(TextView(this).apply { text = "GFPlays"; textSize = 34f; setTextColor(Color.WHITE); typeface = Typeface.create("sans-serif-black", Typeface.BOLD); gravity = Gravity.CENTER })
+        splash.addView(TextView(this).apply { text = "by Hackerixy"; textSize = 14f; setTextColor(Color.rgb(156, 164, 190)); gravity = Gravity.CENTER })
+        root.addView(splash, FrameLayout.LayoutParams(-1, -1))
+        splash.animate().alpha(1f).setDuration(650).setInterpolator(AccelerateDecelerateInterpolator()).withEndAction {
+            splash.animate().alpha(0f).setStartDelay(1050).setDuration(450).withEndAction { root.removeView(splash); showBrowser() }.start()
+        }.start()
+    }
+
+    private fun setupBrowser() {
+        webView = WebView(this)
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
         webView.settings.mediaPlaybackRequiresUserGesture = false
@@ -54,74 +78,119 @@ class MainActivity : ComponentActivity() {
         webView.settings.safeBrowsingEnabled = true
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
-
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 progress.progress = newProgress
-                progress.visibility = if (newProgress >= 100) android.view.View.GONE else android.view.View.VISIBLE
+                progress.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
             }
         }
         webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val uri = request.url
-                return uri.scheme != "https" && uri.scheme != "http"
-            }
-
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = request.url.scheme != "https" && request.url.scheme != "http"
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val host = request.url.host?.lowercase(Locale.ROOT) ?: return null
-                if (blockedHosts.any { host == it || host.endsWith(".$it") }) {
-                    return WebResourceResponse("text/plain", "utf-8", 204, "Blocked", emptyMap(), null)
-                }
+                if (blockedHosts.any { host == it || host.endsWith(".$it") }) return WebResourceResponse("text/plain", "utf-8", 204, "Blocked", emptyMap(), null)
                 return super.shouldInterceptRequest(view, request)
             }
         }
-        webView.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-            enqueueDownload(url, userAgent, contentDisposition, mimeType)
-        })
+        webView.setDownloadListener(DownloadListener { url, userAgent, disposition, mimeType, _ -> enqueueDownload(url, userAgent, disposition, mimeType) })
         webView.loadUrl(home)
+    }
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (webView.canGoBack()) webView.goBack() else finish()
+    private fun showBrowser() {
+        val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(8, 9, 18)) }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(10), dp(12), dp(10)); setBackgroundColor(Color.rgb(17, 19, 34)) }
+        bar.addView(TextView(this).apply { text = "GFPlays"; textSize = 22f; setTextColor(Color.WHITE); typeface = Typeface.create("sans-serif-black", Typeface.BOLD) })
+        bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        bar.addView(actionButton("Downloads") { showDownloads() })
+        val body = FrameLayout(this)
+        body.addView(webView, FrameLayout.LayoutParams(-1, -1))
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(167, 83, 255)) }
+        body.addView(progress, FrameLayout.LayoutParams(-1, dp(3), Gravity.TOP))
+        page.addView(bar); page.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+        content.removeAllViews(); content.addView(page)
+    }
+
+    private fun showDownloads() {
+        val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(8, 9, 18)); tag = "downloads" }
+        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)); setBackgroundColor(Color.rgb(17, 19, 34)) }
+        bar.addView(TextView(this).apply { text = "Your downloads"; textSize = 22f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(actionButton("Back") { showBrowser() })
+        page.addView(bar)
+        val scroll = ScrollView(this)
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(24)) }
+        scroll.addView(list); page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val cursor = manager.query(DownloadManager.Query())
+        var count = 0
+        cursor?.use { c ->
+            val idCol = c.getColumnIndex(DownloadManager.COLUMN_ID)
+            val titleCol = c.getColumnIndex(DownloadManager.COLUMN_TITLE)
+            val statusCol = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
+            val uriCol = c.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+            val mimeCol = c.getColumnIndex(DownloadManager.COLUMN_MEDIA_TYPE)
+            val reasonCol = c.getColumnIndex(DownloadManager.COLUMN_REASON)
+            val bytesCol = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+            val totalCol = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+            while (c.moveToNext()) {
+                val local = if (uriCol >= 0) c.getString(uriCol) else null
+                if (local.isNullOrBlank() || !local.contains("/GFPlays/")) continue
+                count++
+                val id = c.getLong(idCol)
+                val status = c.getInt(statusCol)
+                val label = c.getString(titleCol) ?: "Download"
+                val mime = if (mimeCol >= 0) c.getString(mimeCol) ?: "" else ""
+                val bytes = if (bytesCol >= 0) c.getLong(bytesCol) else 0L
+                val total = if (totalCol >= 0) c.getLong(totalCol) else -1L
+                val reason = if (reasonCol >= 0) c.getInt(reasonCol) else 0
+                val state = when (status) {
+                    DownloadManager.STATUS_SUCCESSFUL -> "Ready to play"
+                    DownloadManager.STATUS_FAILED -> "Failed (code " + reason + ")"
+                    DownloadManager.STATUS_RUNNING -> "Downloading " + percent(bytes, total)
+                    DownloadManager.STATUS_PAUSED -> "Paused"
+                    else -> "Queued"
+                }
+                val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(14)); setBackgroundColor(Color.rgb(23, 26, 44)) }
+                card.addView(TextView(this).apply { text = label; textSize = 16f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
+                card.addView(TextView(this).apply { text = state; textSize = 13f; setTextColor(Color.rgb(165, 173, 197)) })
+                if (status == DownloadManager.STATUS_SUCCESSFUL && (mime.startsWith("video/") || mime == "application/octet-stream")) {
+                    card.addView(actionButton("Play in GFPlays") {
+                        val fileUri = manager.getUriForDownloadedFile(id)
+                        if (fileUri != null) startActivity(Intent(this, PlayerActivity::class.java).setData(fileUri).putExtra("title", label))
+                        else Toast.makeText(this, "Downloaded file is unavailable", Toast.LENGTH_SHORT).show()
+                    })
+                }
+                val lp = LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = dp(10); list.addView(card, lp)
             }
-        })
+        }
+        if (count == 0) list.addView(TextView(this).apply { text = "No GFPlays downloads yet. Use a download link provided by the website and it will appear here."; textSize = 15f; setTextColor(Color.rgb(170, 178, 200)); setPadding(dp(8), dp(24), dp(8), dp(24)) })
+        content.removeAllViews(); content.addView(page)
     }
 
     private fun enqueueDownload(url: String, userAgent: String?, disposition: String?, mimeType: String?) {
         try {
             val uri = Uri.parse(url)
-            if (uri.scheme != "https" && uri.scheme != "http") {
-                Toast.makeText(this, "Unsupported download link", Toast.LENGTH_SHORT).show()
-                return
-            }
-            val guessed = URLConnection.guessContentTypeFromName(uri.lastPathSegment ?: "")
-            val type = mimeType?.takeIf { it.isNotBlank() } ?: guessed ?: "application/octet-stream"
-            val request = DownloadManager.Request(uri)
-                .setTitle(disposition?.substringAfter("filename=")?.trim('"') ?: (uri.lastPathSegment ?: "GhostFlix download"))
-                .setDescription("Downloading with GhostFlix")
-                .setMimeType(type)
+            if (uri.scheme != "https" && uri.scheme != "http") { Toast.makeText(this, "Unsupported download link", Toast.LENGTH_SHORT).show(); return }
+            val rawName = disposition?.substringAfter("filename=")?.trim('"') ?: uri.lastPathSegment ?: "download"
+            val filename = safeFileName(rawName)
+            val type = mimeType?.takeIf { it.isNotBlank() } ?: URLConnection.guessContentTypeFromName(filename) ?: "application/octet-stream"
+            val request = DownloadManager.Request(uri).setTitle(filename).setDescription("GFPlays download").setMimeType(type)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "GhostFlix/" + safeFileName(uri.lastPathSegment ?: "download"))
-                .setAllowedOverMetered(true)
-                .setAllowedOverRoaming(false)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "GFPlays/$filename")
+                .setAllowedOverMetered(true).setAllowedOverRoaming(false)
             if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
-            val cookie = CookieManager.getInstance().getCookie(url)
-            if (!cookie.isNullOrBlank()) request.addRequestHeader("Cookie", cookie)
-            val manager = getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            manager.enqueue(request)
-            Toast.makeText(this, "Download started — check Download/GhostFlix", Toast.LENGTH_LONG).show()
-        } catch (_: Exception) {
-            Toast.makeText(this, "Could not start this download", Toast.LENGTH_LONG).show()
-        }
+            CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { request.addRequestHeader("Cookie", it) }
+            (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+            Toast.makeText(this, "Download started — open Downloads in GFPlays", Toast.LENGTH_LONG).show()
+        } catch (_: Exception) { Toast.makeText(this, "Could not start this download", Toast.LENGTH_LONG).show() }
     }
 
-    private fun safeFileName(value: String): String =
-        value.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_").take(120).ifBlank { "download" }
-
+    private fun safeFileName(value: String) = value.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_").take(120).ifBlank { "download" }
+    private fun percent(done: Long, total: Long) = if (total > 0) ((done * 100 / total).coerceIn(0, 100)).toString() + "%" else "in progress"
+    private fun actionButton(label: String, action: () -> Unit) = Button(this).apply { text = label; isAllCaps = false; setTextColor(Color.WHITE); backgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(103, 55, 190)); setOnClickListener { action() } }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
     override fun onDestroy() {
-        webView.destroy()
+        if (::webView.isInitialized) { (webView.parent as? android.view.ViewGroup)?.removeView(webView); webView.destroy() }
         super.onDestroy()
     }
 }
