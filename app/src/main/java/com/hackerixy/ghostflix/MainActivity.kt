@@ -342,14 +342,14 @@ class MainActivity : ComponentActivity() {
             fun videoNamedCandidate(value: String?): String? {
                 if (value.isNullOrBlank()) return null
                 val cleaned = value.trim().trim('"', '\'')
-                val candidate = cleaned.substringAfterLast('/').substringAfterLast('\\\\')
+                val candidate = cleaned.substringAfterLast('/')
                 return candidate.takeIf {
                     it.substringAfterLast('.', "").lowercase(Locale.ROOT) in knownVideoExtensions
                 }
             }
             // Some hosts use an opaque URL ending in .bin while exposing the real
             // media filename in Content-Disposition or a query parameter.
-            val dispositionName = Regex("""(?i)filename\\*?\\s*=\\s*(?:UTF-8''|")?([^";]+)""")
+            val dispositionName = Regex("""(?i)filename\*?\s*=\s*(?:UTF-8''|")?([^";]+)""")
                 .find(disposition.orEmpty())?.groupValues?.getOrNull(1)
                 ?.let { Uri.decode(it) }
             val queryName = listOf("filename", "file", "name", "download", "title")
