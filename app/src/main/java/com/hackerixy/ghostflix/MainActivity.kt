@@ -251,7 +251,7 @@ class MainActivity : ComponentActivity() {
         scroll.addView(list); page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         content.removeAllViews(); content.addView(page)
         val prefs = getSharedPreferences("gfplays_resumable", MODE_PRIVATE)
-        val ids = prefs.getStringSet("ids", emptySet())?.toList().orEmpty()
+        val ids = prefs.getStringSet("ids", emptySet())?.toList().orEmpty().sortedBy { prefs.getString("category_$it", "Other videos") }
         if (ids.isEmpty()) list.addView(TextView(this).apply { text = "No saved videos yet. Start a download from a video link."; textSize = 15f; setTextColor(Color.rgb(170,178,200)); setPadding(dp(8),dp(24),dp(8),dp(24)) })
         var lastCategory = ""
         ids.sortedBy { prefs.getString("category_$it", "Other videos") }.forEach { id ->
