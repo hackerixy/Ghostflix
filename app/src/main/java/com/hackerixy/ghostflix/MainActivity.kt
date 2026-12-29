@@ -252,7 +252,9 @@ class MainActivity : ComponentActivity() {
         content.removeAllViews(); content.addView(page)
         val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
         val trackedIds = getSharedPreferences("gfplays_downloads", MODE_PRIVATE).getStringSet("ids", emptySet())?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet()
-        data class DownloadRow(val id: Long, val title: TextView, val state: TextView, val bar: ProgressBar, val play: Button)
+        data class DownloadRow(val id: Long, val title: TextView, val state: TextView, val bar: ProgressBar, val play: Button, val cancel: Button)
+        data class SpeedSample(var bytes: Long, var atMs: Long)
+        val speedSamples = mutableMapOf<Long, SpeedSample>()
         val rows = mutableListOf<DownloadRow>()
         if (trackedIds.isEmpty()) list.addView(TextView(this).apply { text = "No saved videos yet. Start a download from a video link and it will appear here."; textSize = 15f; setTextColor(Color.rgb(170, 178, 200)); setPadding(dp(8), dp(24), dp(8), dp(24)) })
         else trackedIds.sortedDescending().forEach { id ->
@@ -265,9 +267,27 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) startActivity(Intent(this, PlayerActivity::class.java).setData(uri).putExtra("title", title.text.toString()))
                 else Toast.makeText(this, "This video is not ready yet", Toast.LENGTH_SHORT).show()
             }.apply { isEnabled = false }
-            card.addView(title); card.addView(state); card.addView(pb, LinearLayout.LayoutParams(-1, dp(6))); card.addView(play)
+            val cancel = actionButton("Remove download") {
+                try {
+                    manager.remove(id)
+                    val current = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
+                        .getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+                    current.remove(id.toString())
+                    getSharedPreferences("gfplays_downloads", MODE_PRIVATE).edit().putStringSet("ids", current).apply()
+                    speedSamples.remove(id)
+                    showDownloads()
+                    Toast.makeText(this, "Download removed", Toast.LENGTH_SHORT).show()
+                } catch (t: Throwable) {
+                    Toast.makeText(this, "Could not remove download: ${t.message ?: "unknown error"}", Toast.LENGTH_SHORT).show()
+                }
+            }
+            card.addView(title); card.addView(state); card.addView(pb, LinearLayout.LayoutParams(-1, dp(6)))
+            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            actions.addView(play, LinearLayout.LayoutParams(0, -2, 1f))
+            actions.addView(cancel, LinearLayout.LayoutParams(0, -2, 1f))
+            card.addView(actions)
             val lp = LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = dp(10); list.addView(card, lp)
-            rows.add(DownloadRow(id, title, state, pb, play))
+            rows.add(DownloadRow(id, title, state, pb, play, cancel))
         }
         val refresh = object : Runnable {
             override fun run() {
@@ -288,11 +308,18 @@ class MainActivity : ComponentActivity() {
                             row.bar.isIndeterminate=status==DownloadManager.STATUS_PENDING || status==DownloadManager.STATUS_PAUSED || (status==DownloadManager.STATUS_RUNNING && total<=0)
                             row.bar.progress=if(total>0) ((bytes*100L/total).toInt()).coerceIn(0,100) else 0
                             row.play.isEnabled=status==DownloadManager.STATUS_SUCCESSFUL
+                            row.cancel.visibility=if(status==DownloadManager.STATUS_PENDING || status==DownloadManager.STATUS_RUNNING || status==DownloadManager.STATUS_PAUSED) View.VISIBLE else View.GONE
+                            val now=android.os.SystemClock.elapsedRealtime()
+                            val sample=speedSamples[row.id]
+                            val speed=if(sample!=null && now>sample.atMs && bytes>=sample.bytes) {
+                                ((bytes-sample.bytes)*1000L/(now-sample.atMs)).coerceAtLeast(0L)
+                            } else 0L
+                            speedSamples[row.id]=SpeedSample(bytes,now)
                             row.state.text=when(status) {
                                 DownloadManager.STATUS_PENDING -> "Waiting to start"
-                                DownloadManager.STATUS_RUNNING -> "Downloading • " + percent(bytes,total) + " • " + formatBytes(bytes) + " / " + formatBytes(total)
+                                DownloadManager.STATUS_RUNNING -> "Downloading • " + percent(bytes,total) + " • " + formatBytes(bytes) + " / " + formatBytes(total) + " • " + formatBytes(speed) + "/s"
                                 DownloadManager.STATUS_PAUSED -> "Paused • " + downloadFailure(reason)
-                                DownloadManager.STATUS_SUCCESSFUL -> "Downloaded • " + formatBytes(bytes) + " • Saved in Movies/GFPlays"
+                                DownloadManager.STATUS_SUCCESSFUL -> "Downloaded • 100% • " + formatBytes(bytes) + " • Saved in Movies/GFPlays"
                                 DownloadManager.STATUS_FAILED -> "Download failed • " + downloadFailure(reason)
                                 else -> "Preparing download…"
                             }
