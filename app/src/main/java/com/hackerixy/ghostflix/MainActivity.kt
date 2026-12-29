@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
                 CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true)
                 popup.webViewClient = WebViewClient()
                 popup.webChromeClient = WebChromeClient()
-                popup.setDownloadListener { link, agent, disposition, type, _ -> enqueueDownload(link, agent, disposition, type) }
+                popup.setDownloadListener { link, agent, disposition, type, _ -> enqueueDownload(link, agent, disposition, type, popup.url) }
                 val dialog = android.app.Dialog(this@MainActivity)
                 val layout = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(8, 9, 18)) }
                 val bar = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(6), dp(12), dp(6)); setBackgroundColor(Color.rgb(17, 19, 34)) }
@@ -188,12 +188,12 @@ class MainActivity : ComponentActivity() {
             if (link != null && (link.startsWith("https://") || link.startsWith("http://"))) {
                 android.app.AlertDialog.Builder(this).setTitle("Save episode or video")
                     .setItems(arrayOf("Download linked file", "Cancel")) { _, which ->
-                        if (which == 0) enqueueDownload(link, webView.settings.userAgentString, null, null)
+                        if (which == 0) enqueueDownload(link, webView.settings.userAgentString, null, null, webView.url)
                     }.show()
                 true
             } else false
         }
-        webView.setDownloadListener(DownloadListener { url, userAgent, disposition, mimeType, _ -> enqueueDownload(url, userAgent, disposition, mimeType) })
+        webView.setDownloadListener(DownloadListener { url, userAgent, disposition, mimeType, _ -> enqueueDownload(url, userAgent, disposition, mimeType, webView.url) })
         webView.loadUrl(home)
     }
 
@@ -290,71 +290,60 @@ class MainActivity : ComponentActivity() {
         content.removeAllViews(); content.addView(page)
     }
 
-    private fun enqueueDownload(url: String, userAgent: String?, disposition: String?, mimeType: String?) {
+    private fun enqueueDownload(
+        url: String,
+        userAgent: String?,
+        disposition: String?,
+        mimeType: String?,
+        referer: String? = null
+    ) {
         val parsed = Uri.parse(url)
         if (parsed.scheme != "https" && parsed.scheme != "http") {
             Toast.makeText(this, "This link cannot be downloaded directly", Toast.LENGTH_LONG).show()
             return
         }
-        // WebView properties must only be read on the UI thread.
-        val pageUrl = if (::webView.isInitialized) webView.url else null
-        Toast.makeText(this, "Checking video format…", Toast.LENGTH_SHORT).show()
-        Thread {
-            var connection: HttpURLConnection? = null
-            try {
-                val probe = URL(url).openConnection() as HttpURLConnection
-                connection = probe
-                probe.instanceFollowRedirects = true
-                probe.requestMethod = "GET"
-                probe.connectTimeout = 12000
-                probe.readTimeout = 12000
-                probe.setRequestProperty("Range", "bytes=0-31")
-                if (!userAgent.isNullOrBlank()) probe.setRequestProperty("User-Agent", userAgent)
-                if (!pageUrl.isNullOrBlank()) probe.setRequestProperty("Referer", pageUrl)
-                CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { probe.setRequestProperty("Cookie", it) }
-                val response = probe.responseCode
-                val sample = try { probe.inputStream.use { input -> val buffer = ByteArray(32); val count = input.read(buffer); if (count > 0) buffer.copyOf(count) else ByteArray(0) } } catch (_: Exception) { ByteArray(0) }
-                val finalUrl = probe.url?.toString()?.takeIf { it.startsWith("http") } ?: url
-                val headerDisposition = probe.getHeaderField("Content-Disposition") ?: disposition
-                val headerMime = probe.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: mimeType
-                if (response == 401 || response == 403) throw IllegalStateException("Server denied the download ($response); sign in or retry from the page")
-                val guessedName = android.webkit.URLUtil.guessFileName(finalUrl, headerDisposition, headerMime)
-                val detectedMime = detectVideoMime(sample, headerMime, guessedName)
-                val filename = correctVideoExtension(safeFileName(guessedName), detectedMime)
-                val finalMime = detectedMime ?: headerMime ?: URLConnection.guessContentTypeFromName(filename) ?: "application/octet-stream"
-                runOnUiThread {
-                    try {
-                        val request = DownloadManager.Request(Uri.parse(finalUrl))
-                            .setTitle(filename)
-                            .setDescription("GFPlays • Save to device")
-                            .setMimeType(finalMime)
-                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                            .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GFPlays/$filename")
-                            .setAllowedOverMetered(true).setAllowedOverRoaming(true)
-                        if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
-                        if (!pageUrl.isNullOrBlank()) request.addRequestHeader("Referer", pageUrl)
-                        CookieManager.getInstance().flush()
-                        CookieManager.getInstance().getCookie(finalUrl)?.takeIf { it.isNotBlank() }?.let { request.addRequestHeader("Cookie", it) }
-                        val id = (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-                        val prefs = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
-                        val ids = prefs.getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
-                        ids.add(id.toString())
-                        prefs.edit().putStringSet("ids", ids).apply()
-                        Toast.makeText(this, "Saving to Movies/GFPlays: $filename", Toast.LENGTH_LONG).show()
-                    } catch (e: Exception) {
-                        Toast.makeText(this, "Download failed: " + (e.message ?: "unknown error"), Toast.LENGTH_LONG).show()
-                    }
-                }
-            } catch (t: Throwable) {
-                val detail = t.javaClass.simpleName + ": " + (t.message ?: "no details")
-                android.util.Log.e("GFPlaysDownloader", "Download check failed for $url", t)
-                runOnUiThread {
-                    Toast.makeText(this, "Download check failed: " + detail, Toast.LENGTH_LONG).show()
-                }
-            } finally {
-                connection?.disconnect()
+
+        // Do not preflight the media URL: some hosts reject probe requests,
+        // consume one-time links, or require the exact WebView Referer.
+        try {
+            val filename = safeFileName(
+                android.webkit.URLUtil.guessFileName(url, disposition, mimeType)
+            )
+            val resolvedMime = mimeType?.substringBefore(';')?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: URLConnection.guessContentTypeFromName(filename)
+                ?: "application/octet-stream"
+
+            val request = DownloadManager.Request(Uri.parse(url))
+                .setTitle(filename)
+                .setDescription("GFPlays • Save to device")
+                .setMimeType(resolvedMime)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GFPlays/$filename")
+                .setAllowedOverMetered(true)
+                .setAllowedOverRoaming(true)
+
+            if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
+            if (!referer.isNullOrBlank()) request.addRequestHeader("Referer", referer)
+            CookieManager.getInstance().flush()
+            CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let {
+                request.addRequestHeader("Cookie", it)
             }
-        }.start()
+
+            val id = (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+            val prefs = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
+            val ids = prefs.getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+            ids.add(id.toString())
+            prefs.edit().putStringSet("ids", ids).apply()
+            Toast.makeText(this, "Download queued: Movies/GFPlays/$filename", Toast.LENGTH_LONG).show()
+        } catch (t: Throwable) {
+            android.util.Log.e("GFPlaysDownloader", "Could not queue download for $url", t)
+            Toast.makeText(
+                this,
+                "Download failed: " + t.javaClass.simpleName + ": " + (t.message ?: "no details"),
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun detectVideoMime(sample: ByteArray, serverMime: String?, filename: String): String? {
