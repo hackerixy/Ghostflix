@@ -152,6 +152,16 @@ class MainActivity : ComponentActivity() {
                 return super.shouldInterceptRequest(view, request)
             }
         }
+        webView.setOnLongClickListener {
+            val link = webView.hitTestResult?.extra
+            if (link != null && (link.startsWith("https://") || link.startsWith("http://"))) {
+                android.app.AlertDialog.Builder(this).setTitle("Save episode or video")
+                    .setItems(arrayOf("Download linked file", "Cancel")) { _, which ->
+                        if (which == 0) enqueueDownload(link, webView.settings.userAgentString, null, null)
+                    }.show()
+                true
+            } else false
+        }
         webView.setDownloadListener(DownloadListener { url, userAgent, disposition, mimeType, _ -> enqueueDownload(url, userAgent, disposition, mimeType) })
         webView.loadUrl(home)
     }
@@ -173,7 +183,8 @@ class MainActivity : ComponentActivity() {
     private fun showDownloads() {
         val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(8, 9, 18)); tag = "downloads" }
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)); setBackgroundColor(Color.rgb(17, 19, 34)) }
-        bar.addView(TextView(this).apply { text = "Your downloads"; textSize = 22f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(TextView(this).apply { text = "Downloads"; textSize = 26f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(actionButton("Refresh") { showDownloads() })
         bar.addView(actionButton("Back") { showBrowser() })
         page.addView(bar)
         val scroll = ScrollView(this)
@@ -209,7 +220,7 @@ class MainActivity : ComponentActivity() {
                     DownloadManager.STATUS_PAUSED -> "Paused"
                     else -> "Queued"
                 }
-                val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(14)); setBackgroundColor(Color.rgb(23, 26, 44)) }
+                val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(14)); background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.rgb(30, 32, 52)); cornerRadius = dp(16).toFloat() } }
                 card.addView(TextView(this).apply { text = label; textSize = 16f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD })
                 card.addView(TextView(this).apply { text = state; textSize = 13f; setTextColor(Color.rgb(165, 173, 197)) })
                 if (status == DownloadManager.STATUS_SUCCESSFUL && (mime.startsWith("video/") || mime == "application/octet-stream")) {
@@ -233,10 +244,20 @@ class MainActivity : ComponentActivity() {
             val rawName = disposition?.let { android.webkit.URLUtil.guessFileName(url, it, mimeType) }
                 ?: android.webkit.URLUtil.guessFileName(url, null, mimeType)
             val filename = safeFileName(rawName)
-            val type = mimeType?.takeIf { it.isNotBlank() } ?: URLConnection.guessContentTypeFromName(filename) ?: "application/octet-stream"
-            val request = DownloadManager.Request(uri).setTitle(filename).setDescription("GFPlays download").setMimeType(type)
+            val type = mimeType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: URLConnection.guessContentTypeFromName(filename) ?: "application/octet-stream"
+            val finalName = if (filename.endsWith(".bin", true)) {
+                val ext = when (type.lowercase(Locale.ROOT)) {
+                    "video/x-matroska" -> ".mkv"
+                    "video/mp4" -> ".mp4"
+                    "video/webm" -> ".webm"
+                    "video/quicktime" -> ".mov"
+                    else -> null
+                }
+                if (ext != null) filename.dropLast(4) + ext else filename
+            } else filename
+            val request = DownloadManager.Request(uri).setTitle(finalName).setDescription("GFPlays download").setMimeType(type)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "GFPlays/$filename")
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "GFPlays/$finalName")
                 .setAllowedOverMetered(true).setAllowedOverRoaming(true)
             if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
             val pageUrl = webView.url
