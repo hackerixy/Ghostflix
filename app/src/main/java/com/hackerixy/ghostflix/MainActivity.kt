@@ -312,7 +312,7 @@ class MainActivity : ComponentActivity() {
                 if (!pageUrl.isNullOrBlank()) probe.setRequestProperty("Referer", pageUrl)
                 CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { probe.setRequestProperty("Cookie", it) }
                 val response = probe.responseCode
-                val sample = try { probe.inputStream.use { it.readNBytes(32) } } catch (_: Exception) { ByteArray(0) }
+                val sample = try { probe.inputStream.use { input -> val buffer = ByteArray(32); val count = input.read(buffer); if (count > 0) buffer.copyOf(count) else ByteArray(0) } } catch (_: Exception) { ByteArray(0) }
                 val finalUrl = probe.url?.toString()?.takeIf { it.startsWith("http") } ?: url
                 val headerDisposition = probe.getHeaderField("Content-Disposition") ?: disposition
                 val headerMime = probe.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: mimeType
