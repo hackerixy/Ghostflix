@@ -50,7 +50,16 @@ class DownloadService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val id = intent?.getStringExtra(EXTRA_ID) ?: return START_STICKY
+        if (intent == null) {
+            val ids = prefs.getStringSet("ids", emptySet()) ?: emptySet()
+            ids.filter { prefs.getString("status_$it", "") in setOf("Downloading", "Connecting", "Resuming") }.forEach { id ->
+                paused[id] = false
+                launch(id)
+            }
+            updateNotification()
+            return START_STICKY
+        }
+        val id = intent.getStringExtra(EXTRA_ID) ?: return START_STICKY
         when (intent.action) {
             ACTION_START -> {
                 prefs.edit()
@@ -167,7 +176,12 @@ class DownloadService : Service() {
         val ids = prefs.getStringSet("ids", emptySet()) ?: emptySet()
         val active = ids.count { prefs.getString("status_$it", "") in setOf("Downloading", "Connecting", "Resuming") }
         val pausedCount = ids.count { prefs.getString("status_$it", "") == "Paused" }
-        (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION, notification("$active active • $pausedCount paused"))
+        if (active == 0) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        } else {
+            (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION, notification("$active active • $pausedCount paused"))
+        }
     }
     private fun notification(text: String) = NotificationCompat.Builder(this, CHANNEL)
         .setSmallIcon(android.R.drawable.stat_sys_download).setContentTitle("GFPlays downloads")
