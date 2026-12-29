@@ -257,7 +257,15 @@ class MainActivity : ComponentActivity() {
         val speedSamples = mutableMapOf<Long, SpeedSample>()
         val rows = mutableListOf<DownloadRow>()
         if (trackedIds.isEmpty()) list.addView(TextView(this).apply { text = "No saved videos yet. Start a download from a video link and it will appear here."; textSize = 15f; setTextColor(Color.rgb(170, 178, 200)); setPadding(dp(8), dp(24), dp(8), dp(24)) })
-        else trackedIds.sortedDescending().forEach { id ->
+        else {
+            var lastCategory: String? = null
+            val categoryPrefs = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
+            trackedIds.sortedBy { categoryPrefs.getString("category_$it", "Other videos") ?: "Other videos" }.forEach { id ->
+            val categoryName = categoryPrefs.getString("category_$id", "Other videos") ?: "Other videos"
+            if (categoryName != lastCategory) {
+                list.addView(TextView(this).apply { text = categoryName; textSize = 18f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; setPadding(dp(4), dp(16), dp(4), dp(8)) })
+                lastCategory = categoryName
+            }
             val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(14)); background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.rgb(30, 32, 52)); cornerRadius = dp(16).toFloat() } }
             val title = TextView(this).apply { text = "Saved video"; textSize = 16f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
             val state = TextView(this).apply { text = "Checking download…"; textSize = 13f; setTextColor(Color.rgb(165, 173, 197)); setPadding(0, dp(6), 0, dp(5)) }
@@ -288,6 +296,7 @@ class MainActivity : ComponentActivity() {
             card.addView(actions)
             val lp = LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = dp(10); list.addView(card, lp)
             rows.add(DownloadRow(id, title, state, pb, play, cancel))
+            }
         }
         val refresh = object : Runnable {
             override fun run() {
@@ -401,7 +410,7 @@ class MainActivity : ComponentActivity() {
             if (videoExtension != null && ext !in setOf("mp4","mkv","webm","mov","avi")) filename = filename.substringBeforeLast('.', filename) + videoExtension
 
             val rawLabel = pageTitle?.takeIf { it.isNotBlank() && !it.equals("ghostflix", true) } ?: parsed.getQueryParameter("title") ?: filename.substringBeforeLast(".", filename)
-            val seriesCategory = safeFileName(rawLabel.substringBefore(Regex("(?i)\\s*[-|:]?\\s*(S\\d{1,2}E\\d{1,2}|Season\\s*\\d+|Episode\\s*\\d+).*")).trim().ifBlank { "Other videos" })
+            val seriesCategory = safeFileName(rawLabel.replace(Regex("(?i)\\s*[-|:]?\\s*(S\\d{1,2}E\\d{1,2}|Season\\s*\\d+|Episode\\s*\\d+).*"), "").trim().ifBlank { "Other videos" })
             val request = DownloadManager.Request(Uri.parse(url))
                 .setTitle(filename)
                 .setDescription("GFPlays • Save to device")
