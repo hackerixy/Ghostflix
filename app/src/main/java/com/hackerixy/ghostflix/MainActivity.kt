@@ -104,6 +104,21 @@ class MainActivity : ComponentActivity() {
             }
         }
         webView.webViewClient = object : WebViewClient() {
+            override fun onPageFinished(view: WebView, url: String?) {
+                super.onPageFinished(view, url)
+                if (url != null && Uri.parse(url).host?.let { it == trustedSiteHost || it.endsWith(".$trustedSiteHost") } == true) {
+                    view.evaluateJavascript("""
+                        (function(){
+                          if(document.getElementById("gfplays-ad-filter")) return;
+                          var style=document.createElement("style");
+                          style.id="gfplays-ad-filter";
+                          style.textContent='ins.adsbygoogle, .ad-container, .ad-banner, .advertisement, .adsbygoogle, iframe[src*="doubleclick.net"], iframe[src*="popads.net"] { display:none !important; } ';
+                          (document.head||document.documentElement).appendChild(style);
+                        })();
+                    """.trimIndent(), null)
+                }
+            }
+
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val uri = request.url
                 val scheme = uri.scheme?.lowercase(Locale.ROOT)
