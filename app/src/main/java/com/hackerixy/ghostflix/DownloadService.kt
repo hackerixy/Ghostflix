@@ -52,7 +52,7 @@ class DownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent == null) {
             val ids = prefs.getStringSet("ids", emptySet()) ?: emptySet()
-            ids.filter { prefs.getString("status_$it", "") in setOf("Downloading", "Connecting", "Resuming") }.forEach { id ->
+            ids.filter { prefs.getString("status_$it", "") in setOf("Queued", "Downloading", "Connecting", "Resuming") }.forEach { id ->
                 paused[id] = false
                 launch(id)
             }
@@ -72,9 +72,10 @@ class DownloadService : Service() {
                     .putStringSet("ids", (prefs.getStringSet("ids", emptySet()) ?: emptySet()) + id)
                     .apply()
                 paused[id] = false
+                setStatus(id, "Connecting")
                 launch(id)
             }
-            ACTION_RESUME -> { paused[id] = false; launch(id) }
+            ACTION_RESUME -> { paused[id] = false; setStatus(id, "Resuming"); launch(id) }
             ACTION_PAUSE -> { paused[id] = true; connections[id]?.disconnect(); setStatus(id, "Paused") }
             ACTION_REMOVE -> {
                 paused[id] = true; connections[id]?.disconnect(); jobs.remove(id)?.cancel(true)
