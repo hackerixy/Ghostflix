@@ -115,7 +115,7 @@ class MainActivity : ComponentActivity() {
                 CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true)
                 popup.webViewClient = WebViewClient()
                 popup.webChromeClient = WebChromeClient()
-                popup.setDownloadListener { link, agent, disposition, type, _ -> enqueueDownload(link, agent, disposition, type, popup.url) }
+                popup.setDownloadListener { link, agent, disposition, type, _ -> enqueueDownload(link, agent, disposition, type, popup.url, popup.title) }
                 val dialog = android.app.Dialog(this@MainActivity)
                 val layout = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(8, 9, 18)) }
                 val bar = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(6), dp(12), dp(6)); setBackgroundColor(Color.rgb(17, 19, 34)) }
@@ -192,12 +192,12 @@ class MainActivity : ComponentActivity() {
             if (link != null && (link.startsWith("https://") || link.startsWith("http://"))) {
                 android.app.AlertDialog.Builder(this).setTitle("Save episode or video")
                     .setItems(arrayOf("Download linked file", "Cancel")) { _, which ->
-                        if (which == 0) enqueueDownload(link, webView.settings.userAgentString, null, null, webView.url)
+                        if (which == 0) enqueueDownload(link, webView.settings.userAgentString, null, null, webView.url, webView.title)
                     }.show()
                 true
             } else false
         }
-        webView.setDownloadListener(DownloadListener { url, userAgent, disposition, mimeType, _ -> enqueueDownload(url, userAgent, disposition, mimeType, webView.url) })
+        webView.setDownloadListener(DownloadListener { url, userAgent, disposition, mimeType, _ -> enqueueDownload(url, userAgent, disposition, mimeType, webView.url, webView.title) })
         webView.loadUrl(home)
     }
 
@@ -209,7 +209,7 @@ class MainActivity : ComponentActivity() {
         CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true)
         popup.webViewClient = WebViewClient()
         popup.webChromeClient = WebChromeClient()
-        popup.setDownloadListener { link, agent, disposition, type, _ -> enqueueDownload(link, agent, disposition, type) }
+        popup.setDownloadListener { link, agent, disposition, type, _ -> enqueueDownload(link, agent, disposition, type, popup.url, popup.title) }
         val dialog = android.app.Dialog(this)
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(8, 9, 18)) }
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(6), dp(12), dp(6)); setBackgroundColor(Color.rgb(17, 19, 34)) }
@@ -273,7 +273,7 @@ class MainActivity : ComponentActivity() {
                     val current = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
                         .getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
                     current.remove(id.toString())
-                    getSharedPreferences("gfplays_downloads", MODE_PRIVATE).edit().putStringSet("ids", current).apply()
+                    getSharedPreferences("gfplays_downloads", MODE_PRIVATE).edit().putStringSet("ids", current).remove("category_$id").apply()
                     speedSamples.remove(id)
                     showDownloads()
                     Toast.makeText(this, "Download removed", Toast.LENGTH_SHORT).show()
@@ -316,7 +316,8 @@ class MainActivity : ComponentActivity() {
                                 ((bytes-sample.bytes)*1000L/(now-sample.atMs)).coerceAtLeast(0L)
                             } else 0L
                             speedSamples[row.id]=SpeedSample(bytes,now)
-                            row.state.text=when(status) {
+                            val category = getSharedPreferences("gfplays_downloads", MODE_PRIVATE).getString("category_${row.id}", "Other videos") ?: "Other videos"
+                            row.state.text="$category • " + when(status) {
                                 DownloadManager.STATUS_PENDING -> "Waiting to start"
                                 DownloadManager.STATUS_RUNNING -> "Downloading • " + percent(bytes,total) + " • " + formatBytes(bytes) + " / " + formatBytes(total) + " • " + formatBytes(speed) + "/s"
                                 DownloadManager.STATUS_PAUSED -> "Paused • " + downloadFailure(reason)
@@ -349,7 +350,8 @@ class MainActivity : ComponentActivity() {
         userAgent: String?,
         disposition: String?,
         mimeType: String?,
-        referer: String? = null
+        referer: String? = null,
+        pageTitle: String? = null
     ) {
         val parsed = Uri.parse(url)
         if (parsed.scheme != "https" && parsed.scheme != "http") {
@@ -398,12 +400,14 @@ class MainActivity : ComponentActivity() {
             }
             if (videoExtension != null && ext !in setOf("mp4","mkv","webm","mov","avi")) filename = filename.substringBeforeLast('.', filename) + videoExtension
 
+            val rawLabel = pageTitle?.takeIf { it.isNotBlank() && !it.equals("ghostflix", true) } ?: parsed.getQueryParameter("title") ?: filename.substringBeforeLast(".", filename)
+            val seriesCategory = safeFileName(rawLabel.substringBefore(Regex("(?i)\\s*[-|:]?\\s*(S\\d{1,2}E\\d{1,2}|Season\\s*\\d+|Episode\\s*\\d+).*")).trim().ifBlank { "Other videos" })
             val request = DownloadManager.Request(Uri.parse(url))
                 .setTitle(filename)
                 .setDescription("GFPlays • Save to device")
                 .setMimeType(resolvedMime)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GFPlays/$filename")
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GFPlays/$seriesCategory/$filename")
                 .setAllowedOverMetered(true)
                 .setAllowedOverRoaming(true)
 
@@ -418,8 +422,8 @@ class MainActivity : ComponentActivity() {
             val prefs = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
             val ids = prefs.getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
             ids.add(id.toString())
-            prefs.edit().putStringSet("ids", ids).apply()
-            Toast.makeText(this, "Download queued: Movies/GFPlays/$filename", Toast.LENGTH_LONG).show()
+            prefs.edit().putStringSet("ids", ids).putString("category_$id", seriesCategory).apply()
+            Toast.makeText(this, "Download queued: Movies/GFPlays/$seriesCategory/$filename", Toast.LENGTH_LONG).show()
         } catch (t: Throwable) {
             android.util.Log.e("GFPlaysDownloader", "Could not queue download for $url", t)
             Toast.makeText(
