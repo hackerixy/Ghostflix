@@ -296,6 +296,8 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "This link cannot be downloaded directly", Toast.LENGTH_LONG).show()
             return
         }
+        // WebView properties must only be read on the UI thread.
+        val pageUrl = if (::webView.isInitialized) webView.url else null
         Toast.makeText(this, "Checking video format…", Toast.LENGTH_SHORT).show()
         Thread {
             var connection: HttpURLConnection? = null
@@ -308,7 +310,6 @@ class MainActivity : ComponentActivity() {
                 probe.readTimeout = 12000
                 probe.setRequestProperty("Range", "bytes=0-31")
                 if (!userAgent.isNullOrBlank()) probe.setRequestProperty("User-Agent", userAgent)
-                val pageUrl = webView.url
                 if (!pageUrl.isNullOrBlank()) probe.setRequestProperty("Referer", pageUrl)
                 CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { probe.setRequestProperty("Cookie", it) }
                 val response = probe.responseCode
@@ -344,8 +345,12 @@ class MainActivity : ComponentActivity() {
                         Toast.makeText(this, "Download failed: " + (e.message ?: "unknown error"), Toast.LENGTH_LONG).show()
                     }
                 }
-            } catch (e: Exception) {
-                runOnUiThread { Toast.makeText(this, "Download check failed: " + (e.message ?: "unsupported link"), Toast.LENGTH_LONG).show() }
+            } catch (t: Throwable) {
+                val detail = t.javaClass.simpleName + ": " + (t.message ?: "no details")
+                android.util.Log.e("GFPlaysDownloader", "Download check failed for $url", t)
+                runOnUiThread {
+                    Toast.makeText(this, "Download check failed: " + detail, Toast.LENGTH_LONG).show()
+                }
             } finally {
                 connection?.disconnect()
             }
