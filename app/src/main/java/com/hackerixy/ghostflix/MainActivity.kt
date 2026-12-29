@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
         root = FrameLayout(this).apply { setBackgroundColor(Color.rgb(8, 9, 18)) }
         content = FrameLayout(this)
         root.addView(content, FrameLayout.LayoutParams(-1, -1))
+        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100 }
         setContentView(root)
         showSplash()
         setupBrowser()
@@ -104,7 +105,7 @@ class MainActivity : ComponentActivity() {
         bar.addView(actionButton("Downloads") { showDownloads() })
         val body = FrameLayout(this)
         body.addView(webView, FrameLayout.LayoutParams(-1, -1))
-        progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(167, 83, 255)) }
+        progress.progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(167, 83, 255))
         body.addView(progress, FrameLayout.LayoutParams(-1, dp(3), Gravity.TOP))
         page.addView(bar); page.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         content.removeAllViews(); content.addView(page)
@@ -120,6 +121,7 @@ class MainActivity : ComponentActivity() {
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(12), dp(16), dp(24)) }
         scroll.addView(list); page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val trackedIds = getSharedPreferences("gfplays_downloads", MODE_PRIVATE).getStringSet("ids", emptySet())?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet()
         val cursor = manager.query(DownloadManager.Query())
         var count = 0
         cursor?.use { c ->
@@ -132,10 +134,9 @@ class MainActivity : ComponentActivity() {
             val bytesCol = c.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
             val totalCol = c.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
             while (c.moveToNext()) {
-                val local = if (uriCol >= 0) c.getString(uriCol) else null
-                if (local.isNullOrBlank() || !local.contains("/GFPlays/")) continue
-                count++
                 val id = c.getLong(idCol)
+                if (!trackedIds.contains(id)) continue
+                count++
                 val status = c.getInt(statusCol)
                 val label = c.getString(titleCol) ?: "Download"
                 val mime = if (mimeCol >= 0) c.getString(mimeCol) ?: "" else ""
@@ -179,7 +180,11 @@ class MainActivity : ComponentActivity() {
                 .setAllowedOverMetered(true).setAllowedOverRoaming(false)
             if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
             CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { request.addRequestHeader("Cookie", it) }
-            (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+            val downloadId = (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+            val prefs = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
+            val ids = prefs.getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+            ids.add(downloadId.toString())
+            prefs.edit().putStringSet("ids", ids).apply()
             Toast.makeText(this, "Download started — open Downloads in GFPlays", Toast.LENGTH_LONG).show()
         } catch (_: Exception) { Toast.makeText(this, "Could not start this download", Toast.LENGTH_LONG).show() }
     }
