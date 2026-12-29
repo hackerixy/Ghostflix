@@ -28,6 +28,8 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import java.net.URLConnection
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -98,7 +100,32 @@ class MainActivity : ComponentActivity() {
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
         webView.webChromeClient = object : WebChromeClient() {
-            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean = false
+            override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean {
+                if (!isUserGesture || resultMsg == null) return false
+                val popup = WebView(this@MainActivity)
+                popup.settings.javaScriptEnabled = true
+                popup.settings.domStorageEnabled = true
+                popup.settings.javaScriptCanOpenWindowsAutomatically = true
+                popup.settings.setSupportMultipleWindows(true)
+                popup.settings.safeBrowsingEnabled = true
+                CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true)
+                popup.webViewClient = WebViewClient()
+                popup.webChromeClient = WebChromeClient()
+                popup.setDownloadListener { link, agent, disposition, type, _ -> enqueueDownload(link, agent, disposition, type) }
+                val dialog = android.app.Dialog(this@MainActivity)
+                val layout = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(8, 9, 18)) }
+                val bar = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(6), dp(12), dp(6)); setBackgroundColor(Color.rgb(17, 19, 34)) }
+                bar.addView(TextView(this@MainActivity).apply { text = "New tab"; setTextColor(Color.WHITE); textSize = 16f }, LinearLayout.LayoutParams(0, -2, 1f))
+                bar.addView(actionButton("Close tab") { dialog.dismiss() })
+                layout.addView(bar); layout.addView(popup, LinearLayout.LayoutParams(-1, 0, 1f))
+                dialog.setContentView(layout)
+                dialog.setOnDismissListener { (popup.parent as? android.view.ViewGroup)?.removeView(popup); popup.stopLoading(); popup.destroy() }
+                dialog.show(); dialog.window?.setLayout(-1, -1)
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                transport.webView = popup
+                resultMsg.sendToTarget()
+                return true
+            }
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 progress.progress = newProgress
                 progress.visibility = if (newProgress >= 100) View.GONE else View.VISIBLE
@@ -125,7 +152,10 @@ class MainActivity : ComponentActivity() {
                 val scheme = uri.scheme?.lowercase(Locale.ROOT)
                 if (scheme != "https" && scheme != "http") return true
                 val host = uri.host?.lowercase(Locale.ROOT) ?: return true
-                if (isBlockedHost(host)) return true
+                if (isBlockedHost(host)) {
+                    if (request.isForMainFrame && request.hasGesture()) openLinkInNewTab(uri.toString())
+                    return true
+                }
 
                 // Only allow cross-site main-frame navigation when the user tapped a link.
                 // This prevents scripts, popunders and ad landing pages from hijacking the tab.
@@ -165,6 +195,27 @@ class MainActivity : ComponentActivity() {
         }
         webView.setDownloadListener(DownloadListener { url, userAgent, disposition, mimeType, _ -> enqueueDownload(url, userAgent, disposition, mimeType) })
         webView.loadUrl(home)
+    }
+
+    private fun openLinkInNewTab(url: String) {
+        val popup = WebView(this)
+        popup.settings.javaScriptEnabled = true
+        popup.settings.domStorageEnabled = true
+        popup.settings.safeBrowsingEnabled = true
+        CookieManager.getInstance().setAcceptThirdPartyCookies(popup, true)
+        popup.webViewClient = WebViewClient()
+        popup.webChromeClient = WebChromeClient()
+        popup.setDownloadListener { link, agent, disposition, type, _ -> enqueueDownload(link, agent, disposition, type) }
+        val dialog = android.app.Dialog(this)
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(8, 9, 18)) }
+        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(6), dp(12), dp(6)); setBackgroundColor(Color.rgb(17, 19, 34)) }
+        bar.addView(TextView(this).apply { text = "Ad page • New tab"; textSize = 16f; setTextColor(Color.WHITE) }, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(actionButton("Close") { dialog.dismiss() })
+        layout.addView(bar); layout.addView(popup, LinearLayout.LayoutParams(-1, 0, 1f))
+        dialog.setContentView(layout)
+        dialog.setOnDismissListener { (popup.parent as? android.view.ViewGroup)?.removeView(popup); popup.stopLoading(); popup.destroy() }
+        dialog.show(); dialog.window?.setLayout(-1, -1)
+        popup.loadUrl(url)
     }
 
     private fun showBrowser() {
@@ -240,47 +291,92 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun enqueueDownload(url: String, userAgent: String?, disposition: String?, mimeType: String?) {
-        try {
-            val uri = Uri.parse(url)
-            if (uri.scheme != "https" && uri.scheme != "http") { Toast.makeText(this, "This link requires browser-based downloading; direct download unavailable", Toast.LENGTH_LONG).show(); return }
-            val rawName = disposition?.let { android.webkit.URLUtil.guessFileName(url, it, mimeType) }
-                ?: android.webkit.URLUtil.guessFileName(url, null, mimeType)
-            val filename = safeFileName(rawName)
-            val type = mimeType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: URLConnection.guessContentTypeFromName(filename) ?: "application/octet-stream"
-            val finalName = if (filename.endsWith(".bin", true)) {
-                val ext = when (type.lowercase(Locale.ROOT)) {
-                    "video/x-matroska" -> ".mkv"
-                    "video/mp4" -> ".mp4"
-                    "video/webm" -> ".webm"
-                    "video/quicktime" -> ".mov"
-                    else -> null
+        val parsed = Uri.parse(url)
+        if (parsed.scheme != "https" && parsed.scheme != "http") {
+            Toast.makeText(this, "This link cannot be downloaded directly", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, "Checking video format…", Toast.LENGTH_SHORT).show()
+        Thread {
+            var connection: HttpURLConnection? = null
+            try {
+                val probe = URL(url).openConnection() as HttpURLConnection
+                connection = probe
+                probe.instanceFollowRedirects = true
+                probe.requestMethod = "GET"
+                probe.connectTimeout = 12000
+                probe.readTimeout = 12000
+                probe.setRequestProperty("Range", "bytes=0-31")
+                if (!userAgent.isNullOrBlank()) probe.setRequestProperty("User-Agent", userAgent)
+                val pageUrl = webView.url
+                if (!pageUrl.isNullOrBlank()) probe.setRequestProperty("Referer", pageUrl)
+                CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { probe.setRequestProperty("Cookie", it) }
+                val response = probe.responseCode
+                val sample = try { probe.inputStream.use { it.readNBytes(32) } } catch (_: Exception) { ByteArray(0) }
+                val finalUrl = probe.url?.toString()?.takeIf { it.startsWith("http") } ?: url
+                val headerDisposition = probe.getHeaderField("Content-Disposition") ?: disposition
+                val headerMime = probe.contentType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() } ?: mimeType
+                if (response == 401 || response == 403) throw IllegalStateException("Server denied the download ($response); sign in or retry from the page")
+                val guessedName = android.webkit.URLUtil.guessFileName(finalUrl, headerDisposition, headerMime)
+                val detectedMime = detectVideoMime(sample, headerMime, guessedName)
+                val filename = correctVideoExtension(safeFileName(guessedName), detectedMime)
+                val finalMime = detectedMime ?: headerMime ?: URLConnection.guessContentTypeFromName(filename) ?: "application/octet-stream"
+                runOnUiThread {
+                    try {
+                        val request = DownloadManager.Request(Uri.parse(finalUrl))
+                            .setTitle(filename)
+                            .setDescription("GFPlays • Save to device")
+                            .setMimeType(finalMime)
+                            .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                            .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GFPlays/$filename")
+                            .setAllowedOverMetered(true).setAllowedOverRoaming(true)
+                        if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
+                        if (!pageUrl.isNullOrBlank()) request.addRequestHeader("Referer", pageUrl)
+                        CookieManager.getInstance().flush()
+                        CookieManager.getInstance().getCookie(finalUrl)?.takeIf { it.isNotBlank() }?.let { request.addRequestHeader("Cookie", it) }
+                        val id = (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+                        val prefs = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
+                        val ids = prefs.getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
+                        ids.add(id.toString())
+                        prefs.edit().putStringSet("ids", ids).apply()
+                        Toast.makeText(this, "Saving to Movies/GFPlays: $filename", Toast.LENGTH_LONG).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(this, "Download failed: " + (e.message ?: "unknown error"), Toast.LENGTH_LONG).show()
+                    }
                 }
-                if (ext != null) filename.dropLast(4) + ext else filename
-            } else filename
-            val request = DownloadManager.Request(uri).setTitle(finalName).setDescription("GFPlays download").setMimeType(type)
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "GFPlays/$finalName")
-                .setAllowedOverMetered(true).setAllowedOverRoaming(true)
-            if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
-            val pageUrl = webView.url
-            if (pageUrl != null && (pageUrl.startsWith("https://") || pageUrl.startsWith("http://"))) {
-                val ref = Uri.parse(pageUrl)
-                val origin = "${ref.scheme}://${ref.encodedAuthority}"
-                request.addRequestHeader("Referer", if (ref.host == uri.host) pageUrl else "$origin/")
-                val page = Uri.parse(pageUrl)
-                if (page.host == uri.host) {
-                    request.addRequestHeader("Origin", "${page.scheme}://${page.encodedAuthority}")
-                }
+            } catch (e: Exception) {
+                runOnUiThread { Toast.makeText(this, "Download check failed: " + (e.message ?: "unsupported link"), Toast.LENGTH_LONG).show() }
+            } finally {
+                connection?.disconnect()
             }
-            CookieManager.getInstance().flush()
-            CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { request.addRequestHeader("Cookie", it) }
-            val downloadId = (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-            val prefs = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
-            val ids = prefs.getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
-            ids.add(downloadId.toString())
-            prefs.edit().putStringSet("ids", ids).apply()
-            Toast.makeText(this, "Download started — open Downloads in GFPlays", Toast.LENGTH_LONG).show()
-        } catch (e: Exception) { Toast.makeText(this, "Download failed: " + (e.message ?: "unknown error"), Toast.LENGTH_LONG).show() }
+        }.start()
+    }
+
+    private fun detectVideoMime(sample: ByteArray, serverMime: String?, filename: String): String? {
+        val mime = serverMime?.lowercase(Locale.ROOT)
+        if (mime != null && mime.startsWith("video/")) return mime
+        if (sample.size >= 8 && sample[4] == 'f'.code.toByte() && sample[5] == 't'.code.toByte() && sample[6] == 'y'.code.toByte() && sample[7] == 'p'.code.toByte()) {
+            return if (mime == "video/quicktime" || filename.endsWith(".mov", true)) "video/quicktime" else "video/mp4"
+        }
+        if (sample.size >= 4 && sample[0] == 0x1A.toByte() && sample[1] == 0x45.toByte() && sample[2] == 0xDF.toByte() && sample[3] == 0xA3.toByte()) {
+            return if (mime == "video/webm" || filename.endsWith(".webm", true)) "video/webm" else "video/x-matroska"
+        }
+        if (sample.size >= 12 && sample.copyOfRange(8, 12).toString(Charsets.US_ASCII) == "AVI ") return "video/x-msvideo"
+        return null
+    }
+
+    private fun correctVideoExtension(name: String, mime: String?): String {
+        val extension = when (mime) {
+            "video/x-matroska" -> ".mkv"
+            "video/mp4" -> ".mp4"
+            "video/webm" -> ".webm"
+            "video/quicktime" -> ".mov"
+            "video/x-msvideo" -> ".avi"
+            else -> null
+        } ?: return name
+        val existing = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (existing in setOf("mkv", "mp4", "webm", "mov", "avi")) return name
+        return if (existing.isNotBlank()) name.substringBeforeLast('.') + extension else name + extension
     }
 
     private fun downloadFailure(reason: Int): String = when (reason) {
