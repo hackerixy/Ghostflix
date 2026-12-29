@@ -96,7 +96,7 @@ class MainActivity : ComponentActivity() {
         webView.settings.allowContentAccess = false
         webView.settings.safeBrowsingEnabled = true
         CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, false)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 progress.progress = newProgress
@@ -229,7 +229,7 @@ class MainActivity : ComponentActivity() {
     private fun enqueueDownload(url: String, userAgent: String?, disposition: String?, mimeType: String?) {
         try {
             val uri = Uri.parse(url)
-            if (uri.scheme != "https" && uri.scheme != "http") { Toast.makeText(this, "Unsupported download link", Toast.LENGTH_SHORT).show(); return }
+            if (uri.scheme != "https" && uri.scheme != "http") { Toast.makeText(this, "This link requires browser-based downloading; direct download unavailable", Toast.LENGTH_LONG).show(); return }
             val rawName = disposition?.let { android.webkit.URLUtil.guessFileName(url, it, mimeType) }
                 ?: android.webkit.URLUtil.guessFileName(url, null, mimeType)
             val filename = safeFileName(rawName)
@@ -241,7 +241,9 @@ class MainActivity : ComponentActivity() {
             if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
             val pageUrl = webView.url
             if (pageUrl != null && (pageUrl.startsWith("https://") || pageUrl.startsWith("http://"))) {
-                request.addRequestHeader("Referer", pageUrl)
+                val ref = Uri.parse(pageUrl)
+                val origin = "${ref.scheme}://${ref.encodedAuthority}"
+                request.addRequestHeader("Referer", if (ref.host == uri.host) pageUrl else "$origin/")
                 val page = Uri.parse(pageUrl)
                 if (page.host == uri.host) {
                     request.addRequestHeader("Origin", "${page.scheme}://${page.encodedAuthority}")
@@ -266,6 +268,10 @@ class MainActivity : ComponentActivity() {
         1006 -> "Storage full"
         1007 -> "Storage unavailable"
         1008 -> "File already exists"
+        1004 -> "HTTP data error"
+        1005 -> "Too many redirects"
+        1002 -> "Cannot resume download"
+        1009 -> "Unknown storage error"
         else -> "Code $reason"
     }
 
