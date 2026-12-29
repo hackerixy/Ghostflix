@@ -178,7 +178,7 @@ class DownloadService : Service() {
         val active = ids.count { prefs.getString("status_$it", "") in setOf("Downloading", "Connecting", "Resuming") }
         val pausedCount = ids.count { prefs.getString("status_$it", "") == "Paused" }
         if (active == 0) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopForeground(true)
             stopSelf()
         } else {
             (getSystemService(NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIFICATION, notification("$active active • $pausedCount paused"))
