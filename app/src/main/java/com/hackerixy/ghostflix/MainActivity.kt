@@ -366,7 +366,7 @@ class MainActivity : ComponentActivity() {
                 val name=value.trim().trim('"').substringAfterLast('/')
                 return name.takeIf { it.substringAfterLast('.', "").lowercase(Locale.ROOT) in extensions }
             }
-            val dispositionName=Regex("""(?i)filename\\*?\\s*=\\s*(?:UTF-8''|"")?([^"";]+)""").find(disposition.orEmpty())?.groupValues?.getOrNull(1)?.let { Uri.decode(it) }
+            val dispositionName = Regex("""filename\s*=\s*"?([^";]+)"?""", RegexOption.IGNORE_CASE).find(disposition.orEmpty())?.groupValues?.getOrNull(1)?.let { Uri.decode(it) }
             val queryName=listOf("filename","file","name","download","title").firstNotNullOfOrNull { parsed.getQueryParameter(it)?.let(::videoName) }
             var filename=safeFileName(videoName(dispositionName) ?: queryName ?: videoName(pathName) ?: guessed)
             val rawLabel=pageTitle?.takeIf { it.isNotBlank() && !it.equals("ghostflix",true) } ?: parsed.getQueryParameter("title") ?: filename.substringBeforeLast(".",filename)
