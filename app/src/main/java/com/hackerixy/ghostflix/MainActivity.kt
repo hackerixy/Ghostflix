@@ -113,7 +113,7 @@ class MainActivity : ComponentActivity() {
 
                 // Only allow cross-site main-frame navigation when the user tapped a link.
                 // This prevents scripts, popunders and ad landing pages from hijacking the tab.
-                if (request.isForMainFrame && !request.hasGesture) {
+                if (request.isForMainFrame && !request.hasGesture()) {
                     val currentHost = view.url?.let { Uri.parse(it).host?.lowercase(Locale.ROOT) }
                     val sameSite = currentHost != null &&
                         (host == currentHost || host.endsWith(".$currentHost") ||
