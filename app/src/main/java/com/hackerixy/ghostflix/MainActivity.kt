@@ -308,7 +308,8 @@ class MainActivity : ComponentActivity() {
                             row.bar.isIndeterminate=status==DownloadManager.STATUS_PENDING || status==DownloadManager.STATUS_PAUSED || (status==DownloadManager.STATUS_RUNNING && total<=0)
                             row.bar.progress=if(total>0) ((bytes*100L/total).toInt()).coerceIn(0,100) else 0
                             row.play.isEnabled=status==DownloadManager.STATUS_SUCCESSFUL
-                            row.cancel.visibility=if(status==DownloadManager.STATUS_PENDING || status==DownloadManager.STATUS_RUNNING || status==DownloadManager.STATUS_PAUSED) View.VISIBLE else View.GONE
+                            row.cancel.visibility=View.VISIBLE
+                            row.cancel.text=if(status==DownloadManager.STATUS_PENDING || status==DownloadManager.STATUS_RUNNING || status==DownloadManager.STATUS_PAUSED) "Cancel download" else "Remove download"
                             val now=android.os.SystemClock.elapsedRealtime()
                             val sample=speedSamples[row.id]
                             val speed=if(sample!=null && now>sample.atMs && bytes>=sample.bytes) {
