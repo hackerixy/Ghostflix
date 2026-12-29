@@ -189,7 +189,7 @@ class MainActivity : ComponentActivity() {
                 val reason = if (reasonCol >= 0) c.getInt(reasonCol) else 0
                 val state = when (status) {
                     DownloadManager.STATUS_SUCCESSFUL -> "Ready to play"
-                    DownloadManager.STATUS_FAILED -> "Failed (code " + reason + ")"
+                    DownloadManager.STATUS_FAILED -> "Failed: " + downloadFailure(reason)
                     DownloadManager.STATUS_RUNNING -> "Downloading " + percent(bytes, total)
                     DownloadManager.STATUS_PAUSED -> "Paused"
                     else -> "Queued"
@@ -215,14 +215,24 @@ class MainActivity : ComponentActivity() {
         try {
             val uri = Uri.parse(url)
             if (uri.scheme != "https" && uri.scheme != "http") { Toast.makeText(this, "Unsupported download link", Toast.LENGTH_SHORT).show(); return }
-            val rawName = disposition?.substringAfter("filename=")?.trim('"') ?: uri.lastPathSegment ?: "download"
+            val rawName = disposition?.let { android.webkit.URLUtil.guessFileName(url, it, mimeType) }
+                ?: android.webkit.URLUtil.guessFileName(url, null, mimeType)
             val filename = safeFileName(rawName)
             val type = mimeType?.takeIf { it.isNotBlank() } ?: URLConnection.guessContentTypeFromName(filename) ?: "application/octet-stream"
             val request = DownloadManager.Request(uri).setTitle(filename).setDescription("GFPlays download").setMimeType(type)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "GFPlays/$filename")
-                .setAllowedOverMetered(true).setAllowedOverRoaming(false)
+                .setAllowedOverMetered(true).setAllowedOverRoaming(true)
             if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
+            val pageUrl = webView.url
+            if (pageUrl != null && (pageUrl.startsWith("https://") || pageUrl.startsWith("http://"))) {
+                request.addRequestHeader("Referer", pageUrl)
+                val page = Uri.parse(pageUrl)
+                if (page.host == uri.host) {
+                    request.addRequestHeader("Origin", "${page.scheme}://${page.encodedAuthority}")
+                }
+            }
+            CookieManager.getInstance().flush()
             CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let { request.addRequestHeader("Cookie", it) }
             val downloadId = (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
             val prefs = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
@@ -230,7 +240,18 @@ class MainActivity : ComponentActivity() {
             ids.add(downloadId.toString())
             prefs.edit().putStringSet("ids", ids).apply()
             Toast.makeText(this, "Download started — open Downloads in GFPlays", Toast.LENGTH_LONG).show()
-        } catch (_: Exception) { Toast.makeText(this, "Could not start this download", Toast.LENGTH_LONG).show() }
+        } catch (e: Exception) { Toast.makeText(this, "Download failed: " + (e.message ?: "unknown error"), Toast.LENGTH_LONG).show() }
+    }
+
+    private fun downloadFailure(reason: Int): String = when (reason) {
+        401 -> "Login required (401)"
+        403 -> "Server denied download (403)"
+        404 -> "File not found (404)"
+        429 -> "Too many requests (429)"
+        1006 -> "Storage full"
+        1007 -> "Storage unavailable"
+        1008 -> "File already exists"
+        else -> "Code $reason"
     }
 
     private fun isBlockedHost(host: String): Boolean =
