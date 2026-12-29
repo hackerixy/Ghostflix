@@ -363,7 +363,7 @@ class MainActivity : ComponentActivity() {
             val extensions = setOf("mp4","mkv","webm","mov","avi")
             fun videoName(value: String?): String? {
                 if (value.isNullOrBlank()) return null
-                val name=value.trim().trim('"','\\'').substringAfterLast('/')
+                val name=value.trim().trim('"').substringAfterLast('/')
                 return name.takeIf { it.substringAfterLast('.', "").lowercase(Locale.ROOT) in extensions }
             }
             val dispositionName=Regex("""(?i)filename\\*?\\s*=\\s*(?:UTF-8''|"")?([^"";]+)""").find(disposition.orEmpty())?.groupValues?.getOrNull(1)?.let { Uri.decode(it) }
