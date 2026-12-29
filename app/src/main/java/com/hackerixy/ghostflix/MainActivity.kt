@@ -332,10 +332,17 @@ class MainActivity : ComponentActivity() {
         // Do not preflight the media URL: some hosts reject probe requests,
         // consume one-time links, or require the exact WebView Referer.
         try {
+            // URL paths often end in opaque tokens or ".bin" even when the server
+            // supplies the real media filename in Content-Disposition. Prefer the
+            // server-provided filename; only trust the URL path when it has a known
+            // video extension.
             val guessed = android.webkit.URLUtil.guessFileName(url, disposition, mimeType)
             val pathName = parsed.lastPathSegment.orEmpty()
-            var filename = safeFileName(if (pathName.contains('.') && pathName.substringAfterLast('.').length in 2..5) pathName else guessed)
-            var resolvedMime = mimeType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() }
+            val pathExtension = pathName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            val knownVideoExtensions = setOf("mp4", "mkv", "webm", "mov", "avi")
+            val preferredName = if (pathExtension in knownVideoExtensions) pathName else guessed
+            var filename = safeFileName(preferredName)
+            var resolvedMime = mimeType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
                 ?: URLConnection.guessContentTypeFromName(filename) ?: "application/octet-stream"
             val ext = filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
             if (resolvedMime == "application/octet-stream") resolvedMime = when(ext) {
