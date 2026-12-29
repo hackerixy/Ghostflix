@@ -174,6 +174,7 @@ class MainActivity : ComponentActivity() {
         bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         bar.addView(actionButton("Downloads") { showDownloads() })
         val body = FrameLayout(this)
+        (webView.parent as? android.view.ViewGroup)?.removeView(webView)
         body.addView(webView, FrameLayout.LayoutParams(-1, -1))
         progress.progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(167, 83, 255))
         body.addView(progress, FrameLayout.LayoutParams(-1, dp(3), Gravity.TOP))
