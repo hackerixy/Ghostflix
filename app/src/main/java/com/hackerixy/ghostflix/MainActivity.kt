@@ -36,7 +36,24 @@ class MainActivity : ComponentActivity() {
     private lateinit var progress: ProgressBar
     private lateinit var content: FrameLayout
     private val home = "https://ghostflix.st/"
-    private val blockedHosts = setOf("doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com", "adnxs.com", "popads.net", "popcash.net", "exoclick.com", "propellerads.com", "outbrain.com", "scorecardresearch.com")
+    // Curated host blocklist for ad networks, trackers, popunders and common redirectors.
+    private val blockedHosts = setOf(
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
+        "adnxs.com", "popads.net", "popcash.net", "exoclick.com", "propellerads.com", "outbrain.com",
+        "scorecardresearch.com", "adform.net", "advertising.com", "adsrvr.org", " taboola.com".trim(),
+        "zedo.com", "casalemedia.com", "criteo.com", "criteo.net", "rubiconproject.com", "pubmatic.com",
+        "openx.net", "smartadserver.com", " lijit.com".trim(), "sharethrough.com", "triplelift.com",
+        "33across.com", "undertone.com", "yieldmo.com", "media.net", "mgid.com", "revcontent.com",
+        "content.ad", "disqusads.com", "inmobi.com", "unityads.unity3d.com", "applovin.com",
+        "vungle.com", "ironsrc.com", "chartboost.com", "tapjoy.com", "adcolony.com",
+        "trafficjunky.net", "juicyads.com", " ero-advertising.com".trim(), "hilltopads.net",
+        "onclickads.net", " redirectvoluum.com".trim(), "clk.sh", "linkvertise.com", "adf.ly",
+        "shorte.st", "bc.vc", " ouo.io".trim(), "analytics.google.com", "googletagmanager.com",
+        "google-analytics.com", "connect.facebook.net", "facebook.com/tr", "hotjar.com",
+        "mixpanel.com", "amplitude.com", "segment.io", "quantserve.com", "bluekai.com",
+        "demdex.net", "krxd.net", " everesttech.net".trim(), "moatads.com", " branch.io".trim()
+    )
+    private val trustedSiteHost = "ghostflix.st"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -87,10 +104,36 @@ class MainActivity : ComponentActivity() {
             }
         }
         webView.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean = request.url.scheme != "https" && request.url.scheme != "http"
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                val uri = request.url
+                val scheme = uri.scheme?.lowercase(Locale.ROOT)
+                if (scheme != "https" && scheme != "http") return true
+                val host = uri.host?.lowercase(Locale.ROOT) ?: return true
+                if (isBlockedHost(host)) return true
+
+                // Only allow cross-site main-frame navigation when the user tapped a link.
+                // This prevents scripts, popunders and ad landing pages from hijacking the tab.
+                if (request.isForMainFrame && !request.hasGesture) {
+                    val currentHost = view.url?.let { Uri.parse(it).host?.lowercase(Locale.ROOT) }
+                    val sameSite = currentHost != null &&
+                        (host == currentHost || host.endsWith(".$currentHost") ||
+                         currentHost.endsWith(".$host") ||
+                         host == trustedSiteHost || host.endsWith(".$trustedSiteHost"))
+                    if (!sameSite) return true
+                }
+                return false
+            }
+
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-                val host = request.url.host?.lowercase(Locale.ROOT) ?: return null
-                if (blockedHosts.any { host == it || host.endsWith(".$it") }) return WebResourceResponse("text/plain", "utf-8", 204, "Blocked", emptyMap(), null)
+                val uri = request.url
+                val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+                val path = uri.encodedPath?.lowercase(Locale.ROOT).orEmpty()
+                val adPath = path.contains("/popunder") || path.contains("/popup") ||
+                    path.contains("/adserver") || path.endsWith("/ads.js") ||
+                    path.contains("/advertisement/")
+                if (isBlockedHost(host) || adPath) {
+                    return WebResourceResponse("text/plain", "utf-8", 204, "Blocked", emptyMap(), null)
+                }
                 return super.shouldInterceptRequest(view, request)
             }
         }
@@ -189,6 +232,9 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "Download started — open Downloads in GFPlays", Toast.LENGTH_LONG).show()
         } catch (_: Exception) { Toast.makeText(this, "Could not start this download", Toast.LENGTH_LONG).show() }
     }
+
+    private fun isBlockedHost(host: String): Boolean =
+        blockedHosts.any { host == it || host.endsWith(".$it") }
 
     private fun safeFileName(value: String) = value.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_").take(120).ifBlank { "download" }
     private fun percent(done: Long, total: Long) = if (total > 0) ((done * 100 / total).coerceIn(0, 100)).toString() + "%" else "in progress"
