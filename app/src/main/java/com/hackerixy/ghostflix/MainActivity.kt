@@ -243,105 +243,95 @@ class MainActivity : ComponentActivity() {
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)); setBackgroundColor(Color.rgb(17, 19, 34)) }
         bar.addView(TextView(this).apply { text = "Offline Library"; textSize = 24f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -2, 1f))
         bar.addView(actionButton("Refresh") { showDownloads() })
-        bar.addView(actionButton("Back") { downloadUiRunnable?.let { downloadUiHandler.removeCallbacks(it) }; showBrowser() })
+        bar.addView(actionButton("Back") { showBrowser() })
         page.addView(bar)
-        page.addView(TextView(this).apply { text = "Your saved videos • available on this device"; textSize = 13f; setTextColor(Color.rgb(160, 168, 193)); setPadding(dp(16), dp(10), dp(16), dp(4)) })
+        page.addView(TextView(this).apply { text = "Saved videos • background downloads • pause and resume"; textSize = 13f; setTextColor(Color.rgb(160, 168, 193)); setPadding(dp(16), dp(10), dp(16), dp(4)) })
         val scroll = ScrollView(this)
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(10), dp(16), dp(24)) }
         scroll.addView(list); page.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         content.removeAllViews(); content.addView(page)
-        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
-        val trackedIds = getSharedPreferences("gfplays_downloads", MODE_PRIVATE).getStringSet("ids", emptySet())?.mapNotNull { it.toLongOrNull() }?.toSet() ?: emptySet()
-        data class DownloadRow(val id: Long, val title: TextView, val state: TextView, val bar: ProgressBar, val play: Button, val cancel: Button)
-        data class SpeedSample(var bytes: Long, var atMs: Long)
-        val speedSamples = mutableMapOf<Long, SpeedSample>()
-        val rows = mutableListOf<DownloadRow>()
-        if (trackedIds.isEmpty()) list.addView(TextView(this).apply { text = "No saved videos yet. Start a download from a video link and it will appear here."; textSize = 15f; setTextColor(Color.rgb(170, 178, 200)); setPadding(dp(8), dp(24), dp(8), dp(24)) })
-        else {
-            var lastCategory: String? = null
-            val categoryPrefs = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
-            trackedIds.sortedBy { categoryPrefs.getString("category_$it", "Other videos") ?: "Other videos" }.forEach { id ->
-            val categoryName = categoryPrefs.getString("category_$id", "Other videos") ?: "Other videos"
-            if (categoryName != lastCategory) {
-                list.addView(TextView(this).apply { text = categoryName; textSize = 18f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; setPadding(dp(4), dp(16), dp(4), dp(8)) })
-                lastCategory = categoryName
+        val prefs = getSharedPreferences("gfplays_resumable", MODE_PRIVATE)
+        val ids = prefs.getStringSet("ids", emptySet())?.toList().orEmpty()
+        if (ids.isEmpty()) list.addView(TextView(this).apply { text = "No saved videos yet. Start a download from a video link."; textSize = 15f; setTextColor(Color.rgb(170,178,200)); setPadding(dp(8),dp(24),dp(8),dp(24)) })
+        var lastCategory = ""
+        ids.sortedBy { prefs.getString("category_$it", "Other videos") }.forEach { id ->
+            val category = prefs.getString("category_$id", "Other videos") ?: "Other videos"
+            if (category != lastCategory) {
+                list.addView(TextView(this).apply { text = category; textSize = 18f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; setPadding(dp(4),dp(16),dp(4),dp(8)) })
+                lastCategory = category
             }
-            val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(14), dp(14), dp(14)); background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.rgb(30, 32, 52)); cornerRadius = dp(16).toFloat() } }
-            val title = TextView(this).apply { text = "Saved video"; textSize = 16f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
-            val state = TextView(this).apply { text = "Checking download…"; textSize = 13f; setTextColor(Color.rgb(165, 173, 197)); setPadding(0, dp(6), 0, dp(5)) }
-            val pb = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 100; progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(167, 83, 255)) }
+            val card = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14),dp(14),dp(14),dp(14)); background = android.graphics.drawable.GradientDrawable().apply { setColor(Color.rgb(30,32,52)); cornerRadius = dp(16).toFloat() } }
+            val title = TextView(this).apply { text = prefs.getString("title_$id", "Saved video"); textSize = 16f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }
+            val state = TextView(this).apply { textSize = 13f; setTextColor(Color.rgb(165,173,197)); setPadding(0,dp(6),0,dp(5)) }
+            val pb = ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { max=100; progressTintList=android.content.res.ColorStateList.valueOf(Color.rgb(167,83,255)) }
+            val actions = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
             val play = actionButton("Play offline") {
-                val uri = manager.getUriForDownloadedFile(id)
-                if (uri != null) startActivity(Intent(this, PlayerActivity::class.java).setData(uri).putExtra("title", title.text.toString()))
-                else Toast.makeText(this, "This video is not ready yet", Toast.LENGTH_SHORT).show()
-            }.apply { isEnabled = false }
-            val cancel = actionButton("Remove download") {
-                try {
-                    manager.remove(id)
-                    val current = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
-                        .getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
-                    current.remove(id.toString())
-                    getSharedPreferences("gfplays_downloads", MODE_PRIVATE).edit().putStringSet("ids", current).remove("category_$id").apply()
-                    speedSamples.remove(id)
-                    showDownloads()
-                    Toast.makeText(this, "Download removed", Toast.LENGTH_SHORT).show()
-                } catch (t: Throwable) {
-                    Toast.makeText(this, "Could not remove download: ${t.message ?: "unknown error"}", Toast.LENGTH_SHORT).show()
-                }
+                val path = prefs.getString("path_$id", null)
+                if (path != null && java.io.File(path).exists()) startActivity(Intent(this@MainActivity,PlayerActivity::class.java).setData(Uri.fromFile(java.io.File(path))).putExtra("title",title.text.toString()))
+                else Toast.makeText(this@MainActivity,"Video is not ready yet",Toast.LENGTH_SHORT).show()
             }
-            card.addView(title); card.addView(state); card.addView(pb, LinearLayout.LayoutParams(-1, dp(6)))
-            val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            actions.addView(play, LinearLayout.LayoutParams(0, -2, 1f))
-            actions.addView(cancel, LinearLayout.LayoutParams(0, -2, 1f))
-            card.addView(actions)
-            val lp = LinearLayout.LayoutParams(-1, -2); lp.bottomMargin = dp(10); list.addView(card, lp)
-            rows.add(DownloadRow(id, title, state, pb, play, cancel))
+            val status = prefs.getString("status_$id","Queued") ?: "Queued"
+            val toggle = actionButton(if(status=="Paused" || status=="Failed") "Resume" else "Pause") {
+                val current = prefs.getString("status_$id","")
+                val action = if(current=="Paused" || current=="Failed") DownloadService.ACTION_RESUME else DownloadService.ACTION_PAUSE
+                DownloadService.send(this@MainActivity,Intent(this@MainActivity,DownloadService::class.java).setAction(action).putExtra(DownloadService.EXTRA_ID,id))
+                showDownloads()
             }
+            val remove = actionButton("Remove") {
+                DownloadService.send(this@MainActivity,Intent(this@MainActivity,DownloadService::class.java).setAction(DownloadService.ACTION_REMOVE).putExtra(DownloadService.EXTRA_ID,id))
+                showDownloads()
+            }
+            actions.addView(play,LinearLayout.LayoutParams(0,-2,1f)); actions.addView(toggle,LinearLayout.LayoutParams(0,-2,1f)); actions.addView(remove,LinearLayout.LayoutParams(0,-2,1f))
+            card.addView(title); card.addView(state); card.addView(pb,LinearLayout.LayoutParams(-1,dp(6))); card.addView(actions)
+            val lp=LinearLayout.LayoutParams(-1,-2); lp.bottomMargin=dp(10); list.addView(card,lp)
         }
         val refresh = object : Runnable {
             override fun run() {
                 if (isFinishing || isDestroyed || content.getChildAt(0)?.tag != "downloads") return
-                try {
-                    rows.forEach { row ->
-                        val cursor = manager.query(DownloadManager.Query().setFilterById(row.id))
-                        cursor?.use { cur ->
-                            if (!cur.moveToFirst()) { row.state.text = "Download record unavailable"; return@use }
-                            fun col(name: String) = cur.getColumnIndex(name)
-                            val ti=col(DownloadManager.COLUMN_TITLE); val si=col(DownloadManager.COLUMN_STATUS)
-                            val bi=col(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR); val zi=col(DownloadManager.COLUMN_TOTAL_SIZE_BYTES); val ri=col(DownloadManager.COLUMN_REASON)
-                            if (ti>=0) row.title.text=cur.getString(ti) ?: "Saved video"
-                            val status=if(si>=0) cur.getInt(si) else DownloadManager.STATUS_FAILED
-                            val bytes=if(bi>=0) cur.getLong(bi) else 0L
-                            val total=if(zi>=0) cur.getLong(zi) else -1L
-                            val reason=if(ri>=0) cur.getInt(ri) else 0
-                            row.bar.isIndeterminate=status==DownloadManager.STATUS_PENDING || status==DownloadManager.STATUS_PAUSED || (status==DownloadManager.STATUS_RUNNING && total<=0)
-                            row.bar.progress=if(total>0) ((bytes*100L/total).toInt()).coerceIn(0,100) else 0
-                            row.play.isEnabled=status==DownloadManager.STATUS_SUCCESSFUL
-                            row.cancel.visibility=View.VISIBLE
-                            row.cancel.text=if(status==DownloadManager.STATUS_PENDING || status==DownloadManager.STATUS_RUNNING || status==DownloadManager.STATUS_PAUSED) "Cancel download" else "Remove download"
-                            val now=android.os.SystemClock.elapsedRealtime()
-                            val sample=speedSamples[row.id]
-                            val speed=if(sample!=null && now>sample.atMs && bytes>=sample.bytes) {
-                                ((bytes-sample.bytes)*1000L/(now-sample.atMs)).coerceAtLeast(0L)
-                            } else 0L
-                            speedSamples[row.id]=SpeedSample(bytes,now)
-                            val category = getSharedPreferences("gfplays_downloads", MODE_PRIVATE).getString("category_${row.id}", "Other videos") ?: "Other videos"
-                            row.state.text="$category • " + when(status) {
-                                DownloadManager.STATUS_PENDING -> "Waiting to start"
-                                DownloadManager.STATUS_RUNNING -> "Downloading • " + percent(bytes,total) + " • " + formatBytes(bytes) + " / " + formatBytes(total) + " • " + formatBytes(speed) + "/s"
-                                DownloadManager.STATUS_PAUSED -> "Paused • " + downloadFailure(reason)
-                                DownloadManager.STATUS_SUCCESSFUL -> "Downloaded • 100% • " + formatBytes(bytes) + " • Saved in Movies/GFPlays"
-                                DownloadManager.STATUS_FAILED -> "Download failed • " + downloadFailure(reason)
-                                else -> "Preparing download…"
-                            }
+                ids.forEach { id ->
+                    val bytes=prefs.getLong("bytes_$id",0L); val total=prefs.getLong("total_$id",-1L)
+                    val status=prefs.getString("status_$id","Queued") ?: "Queued"
+                    val error=prefs.getString("error_$id","") ?: ""
+                    val speed=prefs.getLong("speed_$id",0L)
+                    val cardIndex = ids.indexOf(id)
+                    // Views are located by their stable card order, without querying DownloadManager.
+                    val card = findCardForId(list, cardIndex)
+                    if (card != null) {
+                        val titleView=card.getChildAt(0) as TextView
+                        val stateView=card.getChildAt(1) as TextView
+                        val progressView=card.getChildAt(2) as ProgressBar
+                        val actionsView=card.getChildAt(3) as LinearLayout
+                        val playButton=actionsView.getChildAt(0) as Button
+                        val toggleButton=actionsView.getChildAt(1) as Button
+                        playButton.isEnabled=status=="Downloaded"
+                        toggleButton.text=if(status=="Paused" || status=="Failed") "Resume" else "Pause"
+                        progressView.isIndeterminate=total<=0 && status in setOf("Queued","Connecting","Downloading","Resuming")
+                        progressView.progress=if(total>0) ((bytes*100L/total).toInt()).coerceIn(0,100) else 0
+                        stateView.text=when(status) {
+                            "Downloaded" -> "Downloaded • 100% • ${formatBytes(bytes)} • app storage"
+                            "Paused" -> "Paused • ${percent(bytes,total)} • ${formatBytes(bytes)} / ${formatBytes(total)}"
+                            "Failed" -> "Failed • $error • partial data retained"
+                            else -> "$status • ${percent(bytes,total)} • ${formatBytes(bytes)} / ${formatBytes(total)} • ${formatBytes(speed)}/s"
                         }
                     }
-                } catch(t: Throwable) { android.util.Log.e("GFPlaysDownloads","Progress refresh failed",t) }
+                }
                 downloadUiHandler.postDelayed(this,1000L)
             }
         }
         downloadUiRunnable=refresh
         downloadUiHandler.post(refresh)
+    }
+
+    private fun findCardForId(list: LinearLayout, target: Int): LinearLayout? {
+        var index = -1
+        for (i in 0 until list.childCount) {
+            val child = list.getChildAt(i)
+            if (child is LinearLayout && child.childCount == 4 && child.getChildAt(2) is ProgressBar) {
+                index++
+                if (index == target) return child
+            }
+        }
+        return null
     }
 
     private fun formatBytes(value: Long): String {
@@ -367,79 +357,30 @@ class MainActivity : ComponentActivity() {
             Toast.makeText(this, "This link cannot be downloaded directly", Toast.LENGTH_LONG).show()
             return
         }
-
-        // Do not preflight the media URL: some hosts reject probe requests,
-        // consume one-time links, or require the exact WebView Referer.
         try {
-            // URL paths often end in opaque tokens or ".bin" even when the server
-            // supplies the real media filename in Content-Disposition. Prefer the
-            // server-provided filename; only trust the URL path when it has a known
-            // video extension.
             val guessed = android.webkit.URLUtil.guessFileName(url, disposition, mimeType)
             val pathName = parsed.lastPathSegment.orEmpty()
-            val knownVideoExtensions = setOf("mp4", "mkv", "webm", "mov", "avi")
-            fun videoNamedCandidate(value: String?): String? {
+            val extensions = setOf("mp4","mkv","webm","mov","avi")
+            fun videoName(value: String?): String? {
                 if (value.isNullOrBlank()) return null
-                val cleaned = value.trim().trim('"', '\'')
-                val candidate = cleaned.substringAfterLast('/')
-                return candidate.takeIf {
-                    it.substringAfterLast('.', "").lowercase(Locale.ROOT) in knownVideoExtensions
-                }
+                val name=value.trim().trim('"','\\'').substringAfterLast('/')
+                return name.takeIf { it.substringAfterLast('.', "").lowercase(Locale.ROOT) in extensions }
             }
-            // Some hosts use an opaque URL ending in .bin while exposing the real
-            // media filename in Content-Disposition or a query parameter.
-            val dispositionName = Regex("""(?i)filename\*?\s*=\s*(?:UTF-8''|")?([^";]+)""")
-                .find(disposition.orEmpty())?.groupValues?.getOrNull(1)
-                ?.let { Uri.decode(it) }
-            val queryName = listOf("filename", "file", "name", "download", "title")
-                .firstNotNullOfOrNull { key -> parsed.getQueryParameter(key)?.let(::videoNamedCandidate) }
-            val preferredName = videoNamedCandidate(dispositionName)
-                ?: queryName
-                ?: videoNamedCandidate(pathName)
-                ?: guessed
-            var filename = safeFileName(preferredName)
-            var resolvedMime = mimeType?.substringBefore(';')?.trim()?.takeIf { it.isNotBlank() && it != "application/octet-stream" }
-                ?: URLConnection.guessContentTypeFromName(filename) ?: "application/octet-stream"
-            val ext = filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
-            if (resolvedMime == "application/octet-stream") resolvedMime = when(ext) {
-                "mp4" -> "video/mp4"; "mkv" -> "video/x-matroska"; "webm" -> "video/webm"; "mov" -> "video/quicktime"; "avi" -> "video/x-msvideo"; else -> resolvedMime
-            }
-            val videoExtension = when(resolvedMime.lowercase(Locale.ROOT)) {
-                "video/mp4" -> ".mp4"; "video/x-matroska" -> ".mkv"; "video/webm" -> ".webm"; "video/quicktime" -> ".mov"; "video/x-msvideo" -> ".avi"; else -> null
-            }
-            if (videoExtension != null && ext !in setOf("mp4","mkv","webm","mov","avi")) filename = filename.substringBeforeLast('.', filename) + videoExtension
-
-            val rawLabel = pageTitle?.takeIf { it.isNotBlank() && !it.equals("ghostflix", true) } ?: parsed.getQueryParameter("title") ?: filename.substringBeforeLast(".", filename)
-            val seriesCategory = safeFileName(rawLabel.replace(Regex("(?i)\\s*[-|:]?\\s*(S\\d{1,2}E\\d{1,2}|Season\\s*\\d+|Episode\\s*\\d+).*"), "").trim().ifBlank { "Other videos" })
-            val request = DownloadManager.Request(Uri.parse(url))
-                .setTitle(filename)
-                .setDescription("GFPlays • Save to device")
-                .setMimeType(resolvedMime)
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_MOVIES, "GFPlays/$seriesCategory/$filename")
-                .setAllowedOverMetered(true)
-                .setAllowedOverRoaming(true)
-
-            if (!userAgent.isNullOrBlank()) request.addRequestHeader("User-Agent", userAgent)
-            if (!referer.isNullOrBlank()) request.addRequestHeader("Referer", referer)
-            CookieManager.getInstance().flush()
-            CookieManager.getInstance().getCookie(url)?.takeIf { it.isNotBlank() }?.let {
-                request.addRequestHeader("Cookie", it)
-            }
-
-            val id = (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-            val prefs = getSharedPreferences("gfplays_downloads", MODE_PRIVATE)
-            val ids = prefs.getStringSet("ids", emptySet())?.toMutableSet() ?: mutableSetOf()
-            ids.add(id.toString())
-            prefs.edit().putStringSet("ids", ids).putString("category_$id", seriesCategory).apply()
-            Toast.makeText(this, "Download queued: Movies/GFPlays/$seriesCategory/$filename", Toast.LENGTH_LONG).show()
-        } catch (t: Throwable) {
-            android.util.Log.e("GFPlaysDownloader", "Could not queue download for $url", t)
-            Toast.makeText(
-                this,
-                "Download failed: " + t.javaClass.simpleName + ": " + (t.message ?: "no details"),
-                Toast.LENGTH_LONG
-            ).show()
+            val dispositionName=Regex("""(?i)filename\\*?\\s*=\\s*(?:UTF-8''|"")?([^"";]+)""").find(disposition.orEmpty())?.groupValues?.getOrNull(1)?.let { Uri.decode(it) }
+            val queryName=listOf("filename","file","name","download","title").firstNotNullOfOrNull { parsed.getQueryParameter(it)?.let(::videoName) }
+            var filename=safeFileName(videoName(dispositionName) ?: queryName ?: videoName(pathName) ?: guessed)
+            val rawLabel=pageTitle?.takeIf { it.isNotBlank() && !it.equals("ghostflix",true) } ?: parsed.getQueryParameter("title") ?: filename.substringBeforeLast(".",filename)
+            val category=safeFileName(rawLabel.replace(Regex("(?i)\\s*[-|:]?\\s*(S\\d{1,2}E\\d{1,2}|Season\\s*\\d+|Episode\\s*\\d+).*"),"").trim().ifBlank { "Other videos" })
+            val id=java.util.UUID.randomUUID().toString()
+            DownloadService.send(this,Intent(this,DownloadService::class.java).setAction(DownloadService.ACTION_START)
+                .putExtra(DownloadService.EXTRA_ID,id).putExtra(DownloadService.EXTRA_URL,url)
+                .putExtra(DownloadService.EXTRA_TITLE,filename).putExtra(DownloadService.EXTRA_CATEGORY,category)
+                .putExtra(DownloadService.EXTRA_AGENT,userAgent ?: webView.settings.userAgentString)
+                .putExtra(DownloadService.EXTRA_REFERER,referer).putExtra(DownloadService.EXTRA_MIME,mimeType))
+            Toast.makeText(this,"Download started: $category / $filename",Toast.LENGTH_LONG).show()
+        } catch(t:Throwable) {
+            android.util.Log.e("GFPlaysDownloader","Could not start download",t)
+            Toast.makeText(this,"Download failed: ${t.message ?: t.javaClass.simpleName}",Toast.LENGTH_LONG).show()
         }
     }
 
