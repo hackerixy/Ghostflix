@@ -61,6 +61,8 @@ class MainActivity : ComponentActivity() {
     )
     private val trustedSiteHost = "ghostflix.st"
     private val downloadUiHandler = Handler(Looper.getMainLooper())
+    // Media requests observed by WebView; many custom players do not expose a DOM <video> URL.
+    private val observedVideoRequests = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private var downloadUiRunnable: Runnable? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -83,6 +85,23 @@ class MainActivity : ComponentActivity() {
 
 
     private inner class OnlineVideoDownloadBridge {
+        @JavascriptInterface
+        fun downloadLatestObservedVideo() {
+            runOnUiThread {
+                val candidate = observedVideoRequests.entries
+                    .filter { (url, _) ->
+                        val path = Uri.parse(url).encodedPath.orEmpty().lowercase(Locale.ROOT)
+                        !path.endsWith(".m3u8") && !path.endsWith(".mpd")
+                    }
+                    .maxByOrNull { it.value }?.key
+                if (candidate.isNullOrBlank()) {
+                    Toast.makeText(this@MainActivity, "No direct video request captured yet. Start playback, wait a few seconds, then try again.", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                enqueueDownload(candidate, webView.settings.userAgentString, null, null, webView.url, webView.title)
+            }
+        }
+
         @JavascriptInterface
         fun downloadCurrentVideo(url: String?, title: String?, mime: String?, subtitlesJson: String?) {
             runOnUiThread {
@@ -232,6 +251,24 @@ class MainActivity : ComponentActivity() {
                 if (isBlockedHost(host) || adPath) {
                     return WebResourceResponse("text/plain", "utf-8", 204, "Blocked", emptyMap(), null)
                 }
+
+                // Record direct media fetches made by HTML5 and custom JavaScript players.
+                // Do not treat HLS/DASH manifests or subtitle files as downloadable video files.
+                val lowerUrl = uri.toString().lowercase(Locale.ROOT)
+                val accept = request.requestHeaders.entries
+                    .firstOrNull { it.key.equals("Accept", true) }?.value.orEmpty().lowercase(Locale.ROOT)
+                val directVideoExtension = listOf(".mp4", ".mkv", ".webm", ".mov", ".avi")
+                    .any { ext -> path.endsWith(ext) }
+                val videoRequest = directVideoExtension || accept.contains("video/")
+                val notManifestOrSubtitle = !path.endsWith(".m3u8") && !path.endsWith(".mpd") &&
+                    !listOf(".vtt", ".srt", ".ass", ".ssa", ".ttml").any { path.endsWith(it) }
+                if (videoRequest && notManifestOrSubtitle && (lowerUrl.startsWith("https://") || lowerUrl.startsWith("http://"))) {
+                    observedVideoRequests[uri.toString()] = System.currentTimeMillis()
+                    if (observedVideoRequests.size > 80) {
+                        val oldest = observedVideoRequests.entries.minByOrNull { it.value }?.key
+                        if (oldest != null) observedVideoRequests.remove(oldest)
+                    }
+                }
                 return super.shouldInterceptRequest(view, request)
             }
         }
@@ -304,6 +341,8 @@ class MainActivity : ComponentActivity() {
                 if(send(document)) return 'sent';
                 var frames=Array.from(document.querySelectorAll('iframe'));
                 for(var i=0;i<frames.length;i++){try{if(frames[i].contentDocument&&send(frames[i].contentDocument))return 'sent';}catch(_){}}
+                // Fallback to native network-request capture for custom players that hide their source.
+                if(window.GFPlaysDownload) { window.GFPlaysDownload.downloadLatestObservedVideo(); return 'observed'; }
                 return 'missing';
             })();"""
             webView.evaluateJavascript(script) { result ->
