@@ -269,6 +269,7 @@ class MainActivity : ComponentActivity() {
         val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.rgb(8, 9, 18)); tag = "downloads" }
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(16), dp(14), dp(16), dp(14)); setBackgroundColor(Color.rgb(17, 19, 34)) }
         bar.addView(TextView(this).apply { text = "Offline Library"; textSize = 24f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -2, 1f))
+        bar.addView(actionButton("Open Folder") { openDownloadFolder() })
         bar.addView(actionButton("Refresh") { showDownloads() })
         bar.addView(actionButton("Back") { showBrowser() })
         page.addView(bar)
@@ -416,7 +417,9 @@ class MainActivity : ComponentActivity() {
                 val note = if (subtitleUrls.isEmpty()) " • no separate subtitle links detected" else " • ${subtitleUrls.size} subtitle track(s) after video"
                 Toast.makeText(this,"Video priority: $category / $filename$note",Toast.LENGTH_LONG).show()
             }
-            val subtitleScript = """(function(){var out=[];var re=/\.(srt|vtt|ass|ssa|sub|idx)(?:$|[?#])/i;document.querySelectorAll('track[src],a[href]').forEach(function(e){var u=e.src||e.href;if(u&&re.test(u)){try{u=new URL(u,location.href).href;if(/^https?:/i.test(u)&&out.indexOf(u)<0)out.push(u)}catch(_){}}});return JSON.stringify(out)})()"""
+            // Prefer English tracks from the page/player used for online playback.
+            // Same-origin embedded players are inspected as well; cross-origin frames are browser-isolated.
+            val subtitleScript = """(function(){var docs=[document];document.querySelectorAll('iframe').forEach(function(f){try{if(f.contentDocument)docs.push(f.contentDocument)}catch(_){}});var found=[];var re=/\\.(srt|vtt|ass|ssa|sub|idx)(?:$|[?#])/i;docs.forEach(function(d){d.querySelectorAll('track[src]').forEach(function(t){try{var u=new URL(t.getAttribute('src'),d.location.href).href;var lang=(t.srclang||'').toLowerCase();var label=(t.label||'').toLowerCase();var english=/^(en|eng)([-_]|$)/.test(lang)||/english|\\ben\\b/.test(label)||/english|\\ben([._-]|%20)/i.test(u);if(/^https?:/i.test(u))found.push({url:u,english:english,selected:t.default||(t.track&&t.track.mode==='showing')})}catch(_){}});d.querySelectorAll('a[href]').forEach(function(a){try{var u=new URL(a.href,d.location.href).href;if(re.test(u)&&/^https?:/i.test(u)){var english=/english|\\ben([._-]|%20)/i.test(u+' '+(a.textContent||''));found.push({url:u,english:english,selected:false})}}catch(_){}})});var seen={};found=found.filter(function(x){if(seen[x.url])return false;seen[x.url]=true;return true});var en=found.filter(function(x){return x.english});if(en.length)found=en;else{var chosen=found.filter(function(x){return x.selected});if(chosen.length)found=chosen}return JSON.stringify(found.map(function(x){return x.url}))})()"""
             webView.evaluateJavascript(subtitleScript) { raw ->
                 val urls = try {
                     val decoded = org.json.JSONTokener(raw ?: "null").nextValue()
@@ -425,6 +428,7 @@ class MainActivity : ComponentActivity() {
                         .filter { it.startsWith("https://") || it.startsWith("http://") }.distinct()
                 } catch (_: Exception) { emptyList() }
                 startVideoFirst(urls)
+            }
             }
         } catch(t:Throwable) {
             android.util.Log.e("GFPlaysDownloader","Could not start download",t)
