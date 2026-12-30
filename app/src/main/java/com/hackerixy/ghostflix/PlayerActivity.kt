@@ -7,6 +7,8 @@ import android.os.Bundle
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.HorizontalScrollView
+import androidx.media3.ui.AspectRatioFrameLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -30,6 +32,8 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var playerView: PlayerView
     private var sourceUri: Uri? = null
     private var mediaTitle: String = "Now playing"
+    private var videoId: String = ""
+    private val state by lazy { getSharedPreferences("offline_player_state", MODE_PRIVATE) }
     private val subtitleExtensions = setOf("srt", "vtt", "ass", "ssa", "ttml")
     private val subtitlePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importSubtitle(uri)
@@ -45,6 +49,7 @@ class PlayerActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         sourceUri = intent.data
         mediaTitle = intent.getStringExtra("title") ?: "Now playing"
+        videoId = intent.getStringExtra("video_id")?.takeIf { it.isNotBlank() } ?: Integer.toHexString((sourceUri?.toString() ?: mediaTitle).hashCode())
         if (sourceUri == null) { finish(); return }
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
@@ -53,26 +58,58 @@ class PlayerActivity : ComponentActivity() {
         header.addView(TextView(this).apply { text = mediaTitle; setTextColor(Color.WHITE); textSize = 15f; maxLines = 1 }, LinearLayout.LayoutParams(0, -2, 1f))
         header.addView(controlButton("Close") { finish() })
         root.addView(header)
-        playerView = PlayerView(this).apply { useController = true; setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING); setBackgroundColor(Color.BLACK) }
+        playerView = PlayerView(this).apply {
+            useController = true
+            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+            setKeepContentOnPlayerReset(true)
+            setBackgroundColor(Color.BLACK)
+            subtitleView?.apply { setBottomPaddingFraction(0.10f); setApplyEmbeddedStyles(true); setApplyEmbeddedFontSizes(true) }
+        }
         root.addView(playerView, LinearLayout.LayoutParams(-1, 0, 1f))
-        val controls = LinearLayout(this).apply { gravity = Gravity.CENTER; setPadding(4, 8, 4, 14) }
+        val controlScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; overScrollMode = android.view.View.OVER_SCROLL_NEVER }
+        val controls = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(4, 5, 4, 5) }
         controls.addView(controlButton("Audio") { chooseAudio() })
         controls.addView(controlButton("Subtitles") { chooseSubtitles() })
         controls.addView(controlButton("Import subtitles") { showImportOptions() })
         controls.addView(controlButton("Speed") { chooseSpeed() })
-        root.addView(controls)
+        controlScroll.addView(controls)
+        root.addView(controlScroll, LinearLayout.LayoutParams(-1, (54 * resources.displayMetrics.density).toInt()))
         setContentView(root)
         createPlayer()
     }
 
     private fun createPlayer() {
         val uri = sourceUri ?: return
+        val position = state.getLong("position_$videoId", 0L).coerceAtLeast(0L)
+        val shouldPlay = state.getBoolean("play_when_ready_$videoId", true)
         player = ExoPlayer.Builder(this).build().also { exo ->
             playerView.player = exo
-            exo.setMediaItem(MediaItem.fromUri(uri))
+            exo.setMediaItem(buildMediaItem(uri), position)
             exo.prepare()
-            exo.playWhenReady = true
+            exo.playWhenReady = shouldPlay
+            exo.setPlaybackSpeed(state.getFloat("speed_$videoId", 1f).coerceIn(0.25f, 4f))
         }
+    }
+
+    private fun buildMediaItem(uri: Uri): MediaItem {
+        val savedPath = state.getString("subtitle_path_$videoId", null)
+        val file = savedPath?.let { File(it) }
+        if (file != null && file.isFile && file.length() > 0L) {
+            val ext = file.extension.lowercase(Locale.ROOT)
+            val mime = when (ext) {
+                "srt" -> MimeTypes.APPLICATION_SUBRIP
+                "vtt" -> MimeTypes.TEXT_VTT
+                "ass", "ssa" -> MimeTypes.TEXT_SSA
+                "ttml" -> MimeTypes.APPLICATION_TTML
+                else -> MimeTypes.APPLICATION_SUBRIP
+            }
+            val subtitle = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(file)).setMimeType(mime)
+                .setLanguage("und").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
+            return MediaItem.Builder().setUri(uri).setSubtitleConfigurations(listOf(subtitle)).build()
+        }
+        if (savedPath != null) state.edit().remove("subtitle_path_$videoId").apply()
+        return MediaItem.fromUri(uri)
     }
 
     private fun showImportOptions() {
@@ -84,10 +121,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun subtitleDirectory(): File {
-        val videoName = sourceUri?.lastPathSegment?.substringAfterLast('/') ?: mediaTitle
-        val key = (videoName.substringBeforeLast('.', videoName) + "_" + mediaTitle)
-            .replace(Regex("[^A-Za-z0-9._-]"), "_").take(100)
-        return File(filesDir, "imported_subtitles/$key").apply { mkdirs() }
+        return File(filesDir, "imported_subtitles/$videoId").apply { mkdirs() }
     }
 
     private fun importSubtitle(uri: Uri) {
@@ -154,13 +188,18 @@ class PlayerActivity : ComponentActivity() {
         val files = subtitleDirectory().listFiles()?.filter { it.isFile && it.extension.lowercase(Locale.ROOT) in subtitleExtensions }
             ?.sortedBy { it.name.lowercase(Locale.ROOT) }.orEmpty()
         if (files.isEmpty()) return
+        val savedPath = state.getString("subtitle_path_$videoId", null)
         val videoBase = (sourceUri?.lastPathSegment ?: mediaTitle).substringAfterLast('/').substringBeforeLast('.')
-        val matched = files.firstOrNull { it.nameWithoutExtension.equals(videoBase, true) }
-        val choices = files.map { it.name }.toTypedArray()
-        val preselected = matched?.let { files.indexOf(it) } ?: -1
+        val matched = files.firstOrNull { it.absolutePath == savedPath }
+            ?: files.firstOrNull { it.nameWithoutExtension.equals(videoBase, true) }
+        val choices = arrayOf("Off") + files.map { it.name }.toTypedArray()
+        val preselected = matched?.let { files.indexOf(it) + 1 } ?: 0
         AlertDialog.Builder(this).setTitle("Choose subtitle for $mediaTitle")
             .setSingleChoiceItems(choices, preselected) { dialog, which ->
-                attachExternalSubtitle(Uri.fromFile(files[which]))
+                if (which == 0) {
+                    state.edit().remove("subtitle_path_$videoId").apply()
+                    reloadCurrentItem()
+                } else attachExternalSubtitle(Uri.fromFile(files[which - 1]))
                 dialog.dismiss()
             }
             .setNeutralButton("Not now", null).show()
@@ -200,6 +239,9 @@ class PlayerActivity : ComponentActivity() {
     private fun attachExternalSubtitle(uri: Uri) {
         val exo = player ?: return
         val current = sourceUri ?: return
+        val selectedFile = File(uri.path ?: "")
+        if (!selectedFile.isFile || selectedFile.length() == 0L) { Toast.makeText(this, "Subtitle file is missing or empty", Toast.LENGTH_LONG).show(); return }
+        state.edit().putString("subtitle_path_$videoId", selectedFile.absolutePath).apply()
         val ext = uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase(Locale.ROOT)
             ?: queryDisplayName(uri)?.substringAfterLast('.', "")?.lowercase(Locale.ROOT).orEmpty()
         val mime = when (ext) {
@@ -209,12 +251,11 @@ class PlayerActivity : ComponentActivity() {
             "ttml" -> MimeTypes.APPLICATION_TTML
             else -> contentResolver.getType(uri) ?: MimeTypes.APPLICATION_SUBRIP
         }
-        val subtitle = MediaItem.SubtitleConfiguration.Builder(uri).setMimeType(mime)
-            .setLanguage("und").setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build()
-        val item = MediaItem.Builder().setUri(current).setSubtitleConfigurations(listOf(subtitle)).build()
         val position = exo.currentPosition
-        exo.setMediaItem(item, position); exo.prepare(); exo.playWhenReady = true
-        Toast.makeText(this, "Subtitle loaded", Toast.LENGTH_SHORT).show()
+        val wasPlaying = exo.playWhenReady
+        val speed = exo.playbackParameters.speed
+        exo.setMediaItem(buildMediaItem(current), position); exo.prepare(); exo.setPlaybackSpeed(speed); exo.playWhenReady = wasPlaying
+        Toast.makeText(this, "Subtitle saved for this video", Toast.LENGTH_SHORT).show()
     }
 
     private fun chooseSpeed() {
@@ -229,6 +270,24 @@ class PlayerActivity : ComponentActivity() {
         setOnClickListener { action() }
     }
 
-    override fun onStop() { super.onStop(); playerView.player = null; player?.release(); player = null }
+    private fun savePlaybackState() {
+        val exo = player ?: return
+        state.edit().putLong("position_$videoId", exo.currentPosition.coerceAtLeast(0L))
+            .putBoolean("play_when_ready_$videoId", exo.playWhenReady)
+            .putFloat("speed_$videoId", exo.playbackParameters.speed).apply()
+    }
+
+    private fun reloadCurrentItem() {
+        val exo = player ?: return
+        val current = sourceUri ?: return
+        val position = exo.currentPosition
+        val wasPlaying = exo.playWhenReady
+        val speed = exo.playbackParameters.speed
+        exo.setMediaItem(buildMediaItem(current), position)
+        exo.prepare(); exo.setPlaybackSpeed(speed); exo.playWhenReady = wasPlaying
+    }
+
+    override fun onPause() { savePlaybackState(); super.onPause() }
+    override fun onStop() { savePlaybackState(); playerView.player = null; player?.release(); player = null; super.onStop() }
     override fun onStart() { super.onStart(); if (player == null && sourceUri != null && ::playerView.isInitialized) createPlayer() }
 }
