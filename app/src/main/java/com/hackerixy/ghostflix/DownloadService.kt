@@ -28,6 +28,7 @@ class DownloadService : Service() {
         const val EXTRA_AGENT = "agent"
         const val EXTRA_REFERER = "referer"
         const val EXTRA_MIME = "mime"
+        const val EXTRA_SUBTITLES = "subtitle_urls"
         private const val CHANNEL = "gf_downloads"
         private const val NOTIFICATION = 7301
         fun send(context: Context, intent: Intent) {
@@ -69,6 +70,7 @@ class DownloadService : Service() {
                     .putString("agent_$id", intent.getStringExtra(EXTRA_AGENT))
                     .putString("referer_$id", intent.getStringExtra(EXTRA_REFERER))
                     .putString("mime_$id", intent.getStringExtra(EXTRA_MIME))
+                    .putString("subtitles_$id", intent.getStringExtra(EXTRA_SUBTITLES) ?: "[]")
                     .putStringSet("ids", (prefs.getStringSet("ids", emptySet()) ?: emptySet()) + id)
                     .apply()
                 paused[id] = false
@@ -81,7 +83,7 @@ class DownloadService : Service() {
                 paused[id] = true; connections[id]?.disconnect(); jobs.remove(id)?.cancel(true)
                 fileFor(id).delete()
                 val ids = (prefs.getStringSet("ids", emptySet()) ?: emptySet()).toMutableSet().apply { remove(id) }
-                prefs.edit().putStringSet("ids", ids).remove("url_$id").remove("title_$id").remove("category_$id").remove("agent_$id").remove("referer_$id").remove("mime_$id").remove("status_$id").remove("bytes_$id").remove("total_$id").remove("speed_$id").apply()
+                prefs.edit().putStringSet("ids", ids).remove("url_$id").remove("title_$id").remove("category_$id").remove("agent_$id").remove("referer_$id").remove("mime_$id").remove("subtitles_$id").remove("status_$id").remove("bytes_$id").remove("total_$id").remove("speed_$id").apply()
             }
         }
         updateNotification()
@@ -160,6 +162,8 @@ class DownloadService : Service() {
             if (finalFile.exists()) finalFile.delete()
             if (!part.renameTo(finalFile)) throw Exception("Could not finalize downloaded file")
             prefs.edit().putLong("bytes_$id", finalFile.length()).putLong("speed_$id", 0).putString("path_$id", finalFile.absolutePath).apply()
+            setStatus(id, "Downloading")
+            downloadSubtitleFiles(id, finalFile.parentFile)
             setStatus(id, "Downloaded")
         } catch (t: Throwable) {
             connections.remove(id)?.disconnect()
@@ -169,6 +173,49 @@ class DownloadService : Service() {
             connections.remove(id)?.disconnect()
             jobs.remove(id)
             updateNotification()
+        }
+    }
+
+    // Download the video first, then fetch separate subtitle sidecars into the same folder.
+    private fun downloadSubtitleFiles(id: String, directory: File) {
+        val urls = try {
+            val array = org.json.JSONArray(prefs.getString("subtitles_$id", "[]") ?: "[]")
+            (0 until array.length()).map { array.optString(it) }.distinct()
+        } catch (_: Exception) { emptyList() }
+        urls.forEachIndexed { index, subtitleUrl ->
+            if (paused[id] == true || Thread.currentThread().isInterrupted) return
+            var connection: HttpURLConnection? = null
+            try {
+                val uri = Uri.parse(subtitleUrl)
+                if (uri.scheme != "http" && uri.scheme != "https") return@forEachIndexed
+                connection = (URL(subtitleUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 20000
+                    readTimeout = 30000
+                    instanceFollowRedirects = true
+                    setRequestProperty("Accept-Encoding", "identity")
+                    prefs.getString("agent_$id", null)?.let { setRequestProperty("User-Agent", it) }
+                    prefs.getString("referer_$id", null)?.let { setRequestProperty("Referer", it) }
+                    CookieManager.getInstance().getCookie(subtitleUrl)?.let { setRequestProperty("Cookie", it) }
+                }
+                if (connection.responseCode !in 200..299) return@forEachIndexed
+                val rawName = uri.lastPathSegment?.takeIf { it.contains('.') } ?: "subtitle-${index + 1}.vtt"
+                val extension = rawName.substringAfterLast('.', "vtt").lowercase(Locale.ROOT)
+                    .takeIf { it in setOf("srt", "vtt", "ass", "ssa", "sub", "idx") } ?: "vtt"
+                val baseName = safe(rawName.substringBeforeLast('.', "subtitle-${index + 1}"))
+                val target = File(directory, "$baseName.$extension")
+                val temp = File(directory, "$baseName.$extension.part")
+                connection.inputStream.use { input ->
+                    temp.outputStream().buffered().use { output -> input.copyTo(output, 64 * 1024) }
+                }
+                if (temp.length() > 0) {
+                    if (target.exists()) target.delete()
+                    temp.renameTo(target)
+                } else temp.delete()
+            } catch (_: Exception) {
+                // A subtitle failure must not delete or mark the video download as failed.
+            } finally {
+                connection?.disconnect()
+            }
         }
     }
 
