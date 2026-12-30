@@ -419,10 +419,10 @@ class MainActivity : ComponentActivity() {
                 if (path.isNullOrBlank()) {
                     Toast.makeText(this@MainActivity,"Video is not ready yet",Toast.LENGTH_SHORT).show()
                 } else if (path.startsWith("content://")) {
-                    startActivity(Intent(this@MainActivity,PlayerActivity::class.java).setData(Uri.parse(path)).putExtra("title",title.text.toString()))
+                    startActivity(Intent(this@MainActivity,PlayerActivity::class.java).setData(Uri.parse(path)).putExtra("title",title.text.toString()).putExtra("video_id",id))
                 } else {
                     val file = java.io.File(path)
-                    if (file.exists()) startActivity(Intent(this@MainActivity,PlayerActivity::class.java).setData(Uri.fromFile(file)).putExtra("title",title.text.toString()))
+                    if (file.exists()) startActivity(Intent(this@MainActivity,PlayerActivity::class.java).setData(Uri.fromFile(file)).putExtra("title",title.text.toString()).putExtra("video_id",id))
                     else Toast.makeText(this@MainActivity,"Downloaded file could not be found",Toast.LENGTH_SHORT).show()
                 }
             }
