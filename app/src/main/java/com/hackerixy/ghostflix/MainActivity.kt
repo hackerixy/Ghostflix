@@ -399,12 +399,26 @@ class MainActivity : ComponentActivity() {
             val rawLabel=pageTitle?.takeIf { it.isNotBlank() && !it.equals("ghostflix",true) } ?: parsed.getQueryParameter("title") ?: filename.substringBeforeLast(".",filename)
             val category=safeFileName(rawLabel.replace(Regex("(?i)\\s*[-|:]?\\s*(S\\d{1,2}E\\d{1,2}|Season\\s*\\d+|Episode\\s*\\d+).*"),"").trim().ifBlank { "Other videos" })
             val id=java.util.UUID.randomUUID().toString()
-            DownloadService.send(this,Intent(this,DownloadService::class.java).setAction(DownloadService.ACTION_START)
-                .putExtra(DownloadService.EXTRA_ID,id).putExtra(DownloadService.EXTRA_URL,url)
-                .putExtra(DownloadService.EXTRA_TITLE,filename).putExtra(DownloadService.EXTRA_CATEGORY,category)
-                .putExtra(DownloadService.EXTRA_AGENT,userAgent ?: webView.settings.userAgentString)
-                .putExtra(DownloadService.EXTRA_REFERER,referer).putExtra(DownloadService.EXTRA_MIME,mimeType))
-            Toast.makeText(this,"Download started: $category / $filename",Toast.LENGTH_LONG).show()
+            val startVideoFirst: (List<String>) -> Unit = { subtitleUrls ->
+                DownloadService.send(this,Intent(this,DownloadService::class.java).setAction(DownloadService.ACTION_START)
+                    .putExtra(DownloadService.EXTRA_ID,id).putExtra(DownloadService.EXTRA_URL,url)
+                    .putExtra(DownloadService.EXTRA_TITLE,filename).putExtra(DownloadService.EXTRA_CATEGORY,category)
+                    .putExtra(DownloadService.EXTRA_AGENT,userAgent ?: webView.settings.userAgentString)
+                    .putExtra(DownloadService.EXTRA_REFERER,referer).putExtra(DownloadService.EXTRA_MIME,mimeType)
+                    .putExtra(DownloadService.EXTRA_SUBTITLES,org.json.JSONArray(subtitleUrls).toString()))
+                val note = if (subtitleUrls.isEmpty()) " • no separate subtitle links detected" else " • ${subtitleUrls.size} subtitle track(s) after video"
+                Toast.makeText(this,"Video priority: $category / $filename$note",Toast.LENGTH_LONG).show()
+            }
+            val subtitleScript = """(function(){var out=[];var re=/\.(srt|vtt|ass|ssa|sub|idx)(?:$|[?#])/i;document.querySelectorAll('track[src],a[href]').forEach(function(e){var u=e.src||e.href;if(u&&re.test(u)){try{u=new URL(u,location.href).href;if(/^https?:/i.test(u)&&out.indexOf(u)<0)out.push(u)}catch(_){}}});return JSON.stringify(out)})()"""
+            webView.evaluateJavascript(subtitleScript) { raw ->
+                val urls = try {
+                    val decoded = org.json.JSONTokener(raw ?: "null").nextValue()
+                    val array = if (decoded is String) org.json.JSONArray(decoded) else org.json.JSONArray()
+                    (0 until array.length()).map { array.optString(it) }
+                        .filter { it.startsWith("https://") || it.startsWith("http://") }.distinct()
+                } catch (_: Exception) { emptyList() }
+                startVideoFirst(urls)
+            }
         } catch(t:Throwable) {
             android.util.Log.e("GFPlaysDownloader","Could not start download",t)
             Toast.makeText(this,"Download failed: ${t.message ?: t.javaClass.simpleName}",Toast.LENGTH_LONG).show()
