@@ -279,6 +279,41 @@ class MainActivity : ComponentActivity() {
         val body = FrameLayout(this)
         (webView.parent as? android.view.ViewGroup)?.removeView(webView)
         body.addView(webView, FrameLayout.LayoutParams(-1, -1))
+        val playerDownloadButton = actionButton("⬇ Download video") {
+            val script = """(function(){
+                function send(doc){
+                    var videos=Array.from(doc.querySelectorAll('video'));
+                    var v=videos.find(function(x){return !!(x.currentSrc||x.src)}) || videos[0];
+                    if(!v) return false;
+                    var src=v.currentSrc||v.src||'';
+                    if(!/^https?:/i.test(src)) return false;
+                    var tracks=[];
+                    try {
+                        doc.querySelectorAll('track[src]').forEach(function(t){
+                            var u=new URL(t.getAttribute('src'),doc.location.href).href;
+                            var lang=(t.srclang||'').toLowerCase(), label=(t.label||'').toLowerCase();
+                            if(/^https?:/i.test(u)) tracks.push({url:u,en:/^(en|eng)([-_]|$)/.test(lang)||/english/i.test(label+' '+u),sel:t.default||(t.track&&t.track.mode==='showing')});
+                        });
+                    } catch(_){}
+                    var english=tracks.filter(function(x){return x.en;});
+                    if(english.length) tracks=english;
+                    else {var selected=tracks.filter(function(x){return x.sel;});if(selected.length)tracks=selected;}
+                    window.GFPlaysDownload.downloadCurrentVideo(src,doc.title||document.title,v.currentSrc?'':(v.type||''),JSON.stringify(tracks.map(function(x){return x.url;})));
+                    return true;
+                }
+                if(send(document)) return 'sent';
+                var frames=Array.from(document.querySelectorAll('iframe'));
+                for(var i=0;i<frames.length;i++){try{if(frames[i].contentDocument&&send(frames[i].contentDocument))return 'sent';}catch(_){}}
+                return 'missing';
+            })();"""
+            webView.evaluateJavascript(script) { result ->
+                if (result == "\"missing\"") Toast.makeText(this, "No accessible video source found on this page. Try opening the video first.", Toast.LENGTH_LONG).show()
+            }
+        }.apply { textSize = 13f; elevation = dp(8).toFloat() }
+        val downloadButtonParams = FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
+            setMargins(dp(12), dp(12), dp(16), dp(22))
+        }
+        body.addView(playerDownloadButton, downloadButtonParams)
         progress.progressTintList = android.content.res.ColorStateList.valueOf(Color.rgb(167, 83, 255))
         body.addView(progress, FrameLayout.LayoutParams(-1, dp(3), Gravity.TOP))
         page.addView(bar); page.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
