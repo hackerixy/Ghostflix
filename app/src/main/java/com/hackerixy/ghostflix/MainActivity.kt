@@ -241,17 +241,26 @@ class MainActivity : ComponentActivity() {
     private fun openDownloadFolder() {
         val folder = java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "GFPlays")
         if (!folder.exists()) folder.mkdirs()
+        val authority = "com.android.externalstorage.documents"
+        val documentId = "primary:Movies/GFPlays"
         try {
-            val initialUri = DocumentsContract.buildTreeDocumentUri(
-                "com.android.externalstorage.documents",
-                "primary:Movies/GFPlays"
-            )
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri)
+            // Ask the installed file manager to open this exact directory directly.
+            val folderUri = DocumentsContract.buildDocumentUri(authority, documentId)
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(folderUri, "vnd.android.document/directory")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(intent)
+            if (viewIntent.resolveActivity(packageManager) != null) {
+                startActivity(viewIntent)
+            } else {
+                // Compatibility fallback for file managers that only support the folder picker.
+                val treeUri = DocumentsContract.buildTreeDocumentUri(authority, documentId)
+                startActivity(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                    putExtra(DocumentsContract.EXTRA_INITIAL_URI, treeUri)
+                })
+            }
         } catch (e: Exception) {
-            Toast.makeText(this, "Couldn't open folder. Find it in Internal storage/Movies/GFPlays.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Open Internal storage > Movies > GFPlays in your file manager.", Toast.LENGTH_LONG).show()
         }
     }
 
