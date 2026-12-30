@@ -6,6 +6,7 @@ import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -235,6 +236,23 @@ class MainActivity : ComponentActivity() {
         body.addView(progress, FrameLayout.LayoutParams(-1, dp(3), Gravity.TOP))
         page.addView(bar); page.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         content.removeAllViews(); content.addView(page)
+    }
+
+    private fun openDownloadFolder() {
+        val folder = java.io.File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "GFPlays")
+        if (!folder.exists()) folder.mkdirs()
+        try {
+            val initialUri = DocumentsContract.buildTreeDocumentUri(
+                "com.android.externalstorage.documents",
+                "primary:Movies/GFPlays"
+            )
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri)
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Couldn't open folder. Find it in Internal storage/Movies/GFPlays.", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun showDownloads() {
