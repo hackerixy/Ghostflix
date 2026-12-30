@@ -3,6 +3,8 @@ package com.hackerixy.ghostflix
 import android.app.*
 import android.content.*
 import android.net.Uri
+import android.content.ContentValues
+import android.provider.MediaStore
 import android.os.*
 import android.webkit.CookieManager
 import androidx.core.app.NotificationCompat
@@ -82,8 +84,13 @@ class DownloadService : Service() {
             ACTION_REMOVE -> {
                 paused[id] = true; connections[id]?.disconnect(); jobs.remove(id)?.cancel(true)
                 fileFor(id).delete()
+                val savedPath = prefs.getString("path_$id", null)
+                if (!savedPath.isNullOrBlank()) {
+                    if (savedPath.startsWith("content://")) runCatching { contentResolver.delete(Uri.parse(savedPath), null, null) }
+                    else runCatching { File(savedPath).delete() }
+                }
                 val ids = (prefs.getStringSet("ids", emptySet()) ?: emptySet()).toMutableSet().apply { remove(id) }
-                prefs.edit().putStringSet("ids", ids).remove("url_$id").remove("title_$id").remove("category_$id").remove("agent_$id").remove("referer_$id").remove("mime_$id").remove("subtitles_$id").remove("status_$id").remove("bytes_$id").remove("total_$id").remove("speed_$id").apply()
+                prefs.edit().putStringSet("ids", ids).remove("url_$id").remove("title_$id").remove("category_$id").remove("agent_$id").remove("referer_$id").remove("mime_$id").remove("subtitles_$id").remove("status_$id").remove("bytes_$id").remove("total_$id").remove("speed_$id").remove("path_$id").apply()
             }
         }
         updateNotification()
@@ -161,9 +168,23 @@ class DownloadService : Service() {
             if (total > 0 && part.length() != total) throw Exception("Incomplete file: ${part.length()} / $total bytes")
             if (finalFile.exists()) finalFile.delete()
             if (!part.renameTo(finalFile)) throw Exception("Could not finalize downloaded file")
-            prefs.edit().putLong("bytes_$id", finalFile.length()).putLong("speed_$id", 0).putString("path_$id", finalFile.absolutePath).apply()
+            val videoBytes = finalFile.length()
             setStatus(id, "Downloading")
-            downloadSubtitleFiles(id, finalFile.parentFile)
+            val sidecars = downloadSubtitleFiles(id, finalFile.parentFile)
+            val category = prefs.getString("category_$id", "Other videos") ?: "Other videos"
+            val savedLocation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val videoUri = publishToMovies(finalFile, category, videoMime(finalFile.name))
+                    ?: throw Exception("Could not save video to Movies/GFPlays")
+                sidecars.forEach { subtitle ->
+                    runCatching { publishToMovies(subtitle, category, subtitleMime(subtitle.extension)) }
+                }
+                finalFile.delete()
+                sidecars.forEach { it.delete() }
+                videoUri.toString()
+            } else {
+                finalFile.absolutePath
+            }
+            prefs.edit().putLong("bytes_$id", videoBytes).putLong("speed_$id", 0).putString("path_$id", savedLocation).apply()
             setStatus(id, "Downloaded")
         } catch (t: Throwable) {
             connections.remove(id)?.disconnect()
@@ -177,13 +198,14 @@ class DownloadService : Service() {
     }
 
     // Download the video first, then fetch separate subtitle sidecars into the same folder.
-    private fun downloadSubtitleFiles(id: String, directory: File) {
+    private fun downloadSubtitleFiles(id: String, directory: File): List<File> {
+        val saved = mutableListOf<File>()
         val urls = try {
             val array = org.json.JSONArray(prefs.getString("subtitles_$id", "[]") ?: "[]")
             (0 until array.length()).map { array.optString(it) }.distinct()
         } catch (_: Exception) { emptyList() }
         urls.forEachIndexed { index, subtitleUrl ->
-            if (paused[id] == true || Thread.currentThread().isInterrupted) return
+            if (paused[id] == true || Thread.currentThread().isInterrupted) return saved
             var connection: HttpURLConnection? = null
             try {
                 val uri = Uri.parse(subtitleUrl)
@@ -209,7 +231,7 @@ class DownloadService : Service() {
                 }
                 if (temp.length() > 0) {
                     if (target.exists()) target.delete()
-                    temp.renameTo(target)
+                    if (temp.renameTo(target)) saved.add(target)
                 } else temp.delete()
             } catch (_: Exception) {
                 // A subtitle failure must not delete or mark the video download as failed.
@@ -217,6 +239,49 @@ class DownloadService : Service() {
                 connection?.disconnect()
             }
         }
+        return saved
+    }
+
+    // Publish completed media through MediaStore so Android 10+ exposes it in Movies/GFPlays.
+    private fun publishToMovies(source: File, category: String, mime: String): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, source.name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/GFPlays/${safe(category)}/")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val collection = if (mime.startsWith("video/")) {
+            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        } else {
+            MediaStore.Files.getContentUri("external")
+        }
+        val uri = contentResolver.insert(collection, values) ?: return null
+        try {
+            contentResolver.openOutputStream(uri, "w")?.use { output ->
+                source.inputStream().buffered().use { input -> input.copyTo(output, 256 * 1024) }
+            } ?: throw Exception("Cannot open public media output")
+            val ready = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            contentResolver.update(uri, ready, null, null)
+            return uri
+        } catch (t: Throwable) {
+            contentResolver.delete(uri, null, null)
+            throw t
+        }
+    }
+
+    private fun videoMime(name: String): String = when (name.substringAfterLast('.', "").lowercase(Locale.ROOT)) {
+        "mkv" -> "video/x-matroska"
+        "webm" -> "video/webm"
+        "mov" -> "video/quicktime"
+        "avi" -> "video/x-msvideo"
+        else -> "video/mp4"
+    }
+
+    private fun subtitleMime(extension: String): String = when (extension.lowercase(Locale.ROOT)) {
+        "vtt" -> "text/vtt"
+        "srt", "ass", "ssa" -> "text/plain"
+        else -> "application/octet-stream"
     }
 
     private fun setStatus(id: String, value: String) { prefs.edit().putString("status_$id", value).apply() }
