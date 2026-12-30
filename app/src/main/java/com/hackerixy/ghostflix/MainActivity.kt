@@ -429,7 +429,6 @@ class MainActivity : ComponentActivity() {
                 } catch (_: Exception) { emptyList() }
                 startVideoFirst(urls)
             }
-            }
         } catch(t:Throwable) {
             android.util.Log.e("GFPlaysDownloader","Could not start download",t)
             Toast.makeText(this,"Download failed: ${t.message ?: t.javaClass.simpleName}",Toast.LENGTH_LONG).show()
