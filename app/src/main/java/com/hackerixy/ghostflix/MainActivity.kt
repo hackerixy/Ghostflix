@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
 
     private inner class OnlineVideoDownloadBridge {
         @JavascriptInterface
-        fun downloadCurrentVideo(url: String?, title: String?, mime: String?) {
+        fun downloadCurrentVideo(url: String?, title: String?, mime: String?, subtitlesJson: String?) {
             runOnUiThread {
                 val candidate = url?.trim().orEmpty()
                 if (!candidate.startsWith("https://") && !candidate.startsWith("http://")) {
@@ -96,8 +96,14 @@ class MainActivity : ComponentActivity() {
                     Toast.makeText(this@MainActivity, "This is a segmented stream. Direct file download is not available for this source.", Toast.LENGTH_LONG).show()
                     return@runOnUiThread
                 }
+                val subtitleUrls = try {
+                    val array = org.json.JSONArray(subtitlesJson ?: "[]")
+                    (0 until array.length()).map { array.optString(it) }
+                        .filter { it.startsWith("https://") || it.startsWith("http://") }.distinct()
+                } catch (_: Exception) { emptyList() }
                 enqueueDownload(candidate, webView.settings.userAgentString, null,
-                    mime?.takeIf { it.isNotBlank() }, webView.url, title?.takeIf { it.isNotBlank() } ?: webView.title)
+                    mime?.takeIf { it.isNotBlank() }, webView.url,
+                    title?.takeIf { it.isNotBlank() } ?: webView.title, subtitleUrls)
             }
         }
     }
@@ -109,10 +115,10 @@ class MainActivity : ComponentActivity() {
           "function bind(v){if(v.__gfLongPressBound)return;v.__gfLongPressBound=true;" +
           "v.addEventListener('contextmenu',function(e){if(fired){e.preventDefault();e.stopPropagation();fired=false;}},true);" +
           "v.addEventListener('touchstart',function(e){if(!e.touches||!e.touches.length)return;var t=e.touches[0];startX=t.clientX;startY=t.clientY;fired=false;clearTimeout(timer);" +
-          "timer=setTimeout(function(){var src=v.currentSrc||v.src||'';if(!src)return;fired=true;try{window.GFPlaysDownload.downloadCurrentVideo(src,document.title,'');}catch(_){}},700);},{passive:true});" +
+          "timer=setTimeout(function(){var src=v.currentSrc||v.src||'';if(!src)return;fired=true;try{var tracks=[];try{var d=v.ownerDocument;d.querySelectorAll('track[src]').forEach(function(t){var u=new URL(t.getAttribute('src'),d.location.href).href;var lang=(t.srclang||'').toLowerCase(),label=(t.label||'').toLowerCase();if(/^https?:/i.test(u))tracks.push({url:u,en:/^(en|eng)([-_]|$)/.test(lang)||/english|\\ben\\b/.test(label)||/english/i.test(u),sel:t.default||(t.track&&t.track.mode==='showing')});});var english=tracks.filter(function(x){return x.en});if(english.length)tracks=english;else{var selected=tracks.filter(function(x){return x.sel});if(selected.length)tracks=selected;}}catch(_){}window.GFPlaysDownload.downloadCurrentVideo(src,document.title,'',JSON.stringify(tracks.map(function(x){return x.url;})));}catch(_){}},700);},{passive:true});" +
           "['touchend','touchcancel'].forEach(function(n){v.addEventListener(n,function(){clearTimeout(timer);},{passive:true});});" +
           "v.addEventListener('touchmove',function(e){if(!e.touches||!e.touches.length)return;var t=e.touches[0];if(Math.abs(t.clientX-startX)>12||Math.abs(t.clientY-startY)>12)clearTimeout(timer);},{passive:true});" +
-          "v.addEventListener('mousedown',function(e){if(e.button!==0)return;fired=false;clearTimeout(timer);timer=setTimeout(function(){var src=v.currentSrc||v.src||'';if(!src)return;fired=true;try{window.GFPlaysDownload.downloadCurrentVideo(src,document.title,'');}catch(_){}},700);});" +
+          "v.addEventListener('mousedown',function(e){if(e.button!==0)return;fired=false;clearTimeout(timer);timer=setTimeout(function(){var src=v.currentSrc||v.src||'';if(!src)return;fired=true;try{var tracks=[];try{var d=v.ownerDocument;d.querySelectorAll('track[src]').forEach(function(t){var u=new URL(t.getAttribute('src'),d.location.href).href;var lang=(t.srclang||'').toLowerCase(),label=(t.label||'').toLowerCase();if(/^https?:/i.test(u))tracks.push({url:u,en:/^(en|eng)([-_]|$)/.test(lang)||/english|\\ben\\b/.test(label)||/english/i.test(u),sel:t.default||(t.track&&t.track.mode==='showing')});});var english=tracks.filter(function(x){return x.en});if(english.length)tracks=english;else{var selected=tracks.filter(function(x){return x.sel});if(selected.length)tracks=selected;}}catch(_){}window.GFPlaysDownload.downloadCurrentVideo(src,document.title,'',JSON.stringify(tracks.map(function(x){return x.url;})));}catch(_){}},700);});" +
           "['mouseup','mouseleave'].forEach(function(n){v.addEventListener(n,function(){clearTimeout(timer);});});}" +
           "function scan(){document.querySelectorAll('video').forEach(bind);document.querySelectorAll('iframe').forEach(function(f){try{if(f.contentDocument)f.contentDocument.querySelectorAll('video').forEach(bind);}catch(_){}});}" +
           "scan();new MutationObserver(scan).observe(document.documentElement,{childList:true,subtree:true});})();";
@@ -426,7 +432,8 @@ class MainActivity : ComponentActivity() {
         disposition: String?,
         mimeType: String?,
         referer: String? = null,
-        pageTitle: String? = null
+        pageTitle: String? = null,
+        discoveredSubtitleUrls: List<String>? = null
     ) {
         val parsed = Uri.parse(url)
         if (parsed.scheme != "https" && parsed.scheme != "http") {
@@ -461,14 +468,18 @@ class MainActivity : ComponentActivity() {
             // Prefer English tracks from the page/player used for online playback.
             // Same-origin embedded players are inspected as well; cross-origin frames are browser-isolated.
             val subtitleScript = """(function(){var docs=[document];document.querySelectorAll('iframe').forEach(function(f){try{if(f.contentDocument)docs.push(f.contentDocument)}catch(_){}});var found=[];var re=/\\.(srt|vtt|ass|ssa|sub|idx)(?:$|[?#])/i;docs.forEach(function(d){d.querySelectorAll('track[src]').forEach(function(t){try{var u=new URL(t.getAttribute('src'),d.location.href).href;var lang=(t.srclang||'').toLowerCase();var label=(t.label||'').toLowerCase();var english=/^(en|eng)([-_]|$)/.test(lang)||/english|\\ben\\b/.test(label)||/english|\\ben([._-]|%20)/i.test(u);if(/^https?:/i.test(u))found.push({url:u,english:english,selected:t.default||(t.track&&t.track.mode==='showing')})}catch(_){}});d.querySelectorAll('a[href]').forEach(function(a){try{var u=new URL(a.href,d.location.href).href;if(re.test(u)&&/^https?:/i.test(u)){var english=/english|\\ben([._-]|%20)/i.test(u+' '+(a.textContent||''));found.push({url:u,english:english,selected:false})}}catch(_){}})});var seen={};found=found.filter(function(x){if(seen[x.url])return false;seen[x.url]=true;return true});var en=found.filter(function(x){return x.english});if(en.length)found=en;else{var chosen=found.filter(function(x){return x.selected});if(chosen.length)found=chosen}return JSON.stringify(found.map(function(x){return x.url}))})()"""
-            webView.evaluateJavascript(subtitleScript) { raw ->
-                val urls = try {
-                    val decoded = org.json.JSONTokener(raw ?: "null").nextValue()
-                    val array = if (decoded is String) org.json.JSONArray(decoded) else org.json.JSONArray()
-                    (0 until array.length()).map { array.optString(it) }
-                        .filter { it.startsWith("https://") || it.startsWith("http://") }.distinct()
-                } catch (_: Exception) { emptyList() }
-                startVideoFirst(urls)
+            if (discoveredSubtitleUrls != null) {
+                startVideoFirst(discoveredSubtitleUrls)
+            } else {
+                webView.evaluateJavascript(subtitleScript) { raw ->
+                    val urls = try {
+                        val decoded = org.json.JSONTokener(raw ?: "null").nextValue()
+                        val array = if (decoded is String) org.json.JSONArray(decoded) else org.json.JSONArray()
+                        (0 until array.length()).map { array.optString(it) }
+                            .filter { it.startsWith("https://") || it.startsWith("http://") }.distinct()
+                    } catch (_: Exception) { emptyList() }
+                    startVideoFirst(urls)
+                }
             }
         } catch(t:Throwable) {
             android.util.Log.e("GFPlaysDownloader","Could not start download",t)
