@@ -84,13 +84,20 @@ class DownloadService : Service() {
             ACTION_REMOVE -> {
                 paused[id] = true; connections[id]?.disconnect(); jobs.remove(id)?.cancel(true)
                 fileFor(id).delete()
+                val subtitleUris = runCatching { org.json.JSONArray(prefs.getString("subtitle_media_uris_$id", "[]") ?: "[]") }.getOrNull()
+                if (subtitleUris != null) {
+                    for (index in 0 until subtitleUris.length()) {
+                        val subtitleUri = subtitleUris.optString(index)
+                        if (subtitleUri.startsWith("content://")) runCatching { contentResolver.delete(Uri.parse(subtitleUri), null, null) }
+                    }
+                }
                 val savedPath = prefs.getString("path_$id", null)
                 if (!savedPath.isNullOrBlank()) {
                     if (savedPath.startsWith("content://")) runCatching { contentResolver.delete(Uri.parse(savedPath), null, null) }
                     else runCatching { File(savedPath).delete() }
                 }
                 val ids = (prefs.getStringSet("ids", emptySet()) ?: emptySet()).toMutableSet().apply { remove(id) }
-                prefs.edit().putStringSet("ids", ids).remove("url_$id").remove("title_$id").remove("category_$id").remove("agent_$id").remove("referer_$id").remove("mime_$id").remove("subtitles_$id").remove("status_$id").remove("bytes_$id").remove("total_$id").remove("speed_$id").remove("path_$id").apply()
+                prefs.edit().putStringSet("ids", ids).remove("url_$id").remove("title_$id").remove("category_$id").remove("agent_$id").remove("referer_$id").remove("mime_$id").remove("subtitles_$id").remove("status_$id").remove("bytes_$id").remove("total_$id").remove("speed_$id").remove("path_$id").remove("subtitle_media_uris_$id").apply()
             }
         }
         updateNotification()
@@ -175,9 +182,12 @@ class DownloadService : Service() {
             val savedLocation = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val videoUri = publishToMovies(finalFile, category, videoMime(finalFile.name))
                     ?: throw Exception("Could not save video to Movies/GFPlays")
+                val publishedSubtitleUris = org.json.JSONArray()
                 sidecars.forEach { subtitle ->
                     runCatching { publishToMovies(subtitle, category, subtitleMime(subtitle.extension)) }
+                        .getOrNull()?.let { publishedSubtitleUris.put(it.toString()) }
                 }
+                prefs.edit().putString("subtitle_media_uris_$id", publishedSubtitleUris.toString()).apply()
                 finalFile.delete()
                 sidecars.forEach { it.delete() }
                 videoUri.toString()
