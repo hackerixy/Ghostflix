@@ -294,8 +294,15 @@ class MainActivity : ComponentActivity() {
             val actions = LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL; gravity=Gravity.CENTER_VERTICAL }
             val play = actionButton("Play offline") {
                 val path = prefs.getString("path_$id", null)
-                if (path != null && java.io.File(path).exists()) startActivity(Intent(this@MainActivity,PlayerActivity::class.java).setData(Uri.fromFile(java.io.File(path))).putExtra("title",title.text.toString()))
-                else Toast.makeText(this@MainActivity,"Video is not ready yet",Toast.LENGTH_SHORT).show()
+                if (path.isNullOrBlank()) {
+                    Toast.makeText(this@MainActivity,"Video is not ready yet",Toast.LENGTH_SHORT).show()
+                } else if (path.startsWith("content://")) {
+                    startActivity(Intent(this@MainActivity,PlayerActivity::class.java).setData(Uri.parse(path)).putExtra("title",title.text.toString()))
+                } else {
+                    val file = java.io.File(path)
+                    if (file.exists()) startActivity(Intent(this@MainActivity,PlayerActivity::class.java).setData(Uri.fromFile(file)).putExtra("title",title.text.toString()))
+                    else Toast.makeText(this@MainActivity,"Downloaded file could not be found",Toast.LENGTH_SHORT).show()
+                }
             }
             val status = prefs.getString("status_$id","Queued") ?: "Queued"
             val toggle = actionButton(if(status=="Paused" || status=="Failed") "Resume" else "Pause") {
@@ -335,7 +342,7 @@ class MainActivity : ComponentActivity() {
                         progressView.isIndeterminate=total<=0 && status in setOf("Queued","Connecting","Downloading","Resuming")
                         progressView.progress=if(total>0) ((bytes*100L/total).toInt()).coerceIn(0,100) else 0
                         stateView.text=when(status) {
-                            "Downloaded" -> "Downloaded • 100% • ${formatBytes(bytes)} • app storage"
+                            "Downloaded" -> "Downloaded • 100% • ${formatBytes(bytes)} • Movies/GFPlays"
                             "Paused" -> "Paused • ${percent(bytes,total)} • ${formatBytes(bytes)} / ${formatBytes(total)}"
                             "Failed" -> "Failed • $error • partial data retained"
                             else -> "$status • ${percent(bytes,total)} • ${formatBytes(bytes)} / ${formatBytes(total)} • ${formatBytes(speed)}/s"
