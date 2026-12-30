@@ -20,6 +20,7 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.JavascriptInterface
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
@@ -80,6 +81,44 @@ class MainActivity : ComponentActivity() {
         })
     }
 
+
+    private inner class OnlineVideoDownloadBridge {
+        @JavascriptInterface
+        fun downloadCurrentVideo(url: String?, title: String?, mime: String?) {
+            runOnUiThread {
+                val candidate = url?.trim().orEmpty()
+                if (!candidate.startsWith("https://") && !candidate.startsWith("http://")) {
+                    Toast.makeText(this@MainActivity, "This player does not expose a direct video URL", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                val lower = candidate.substringBefore('?').lowercase(Locale.ROOT)
+                if (lower.endsWith(".m3u8") || lower.endsWith(".mpd")) {
+                    Toast.makeText(this@MainActivity, "This is a segmented stream. Direct file download is not available for this source.", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                enqueueDownload(candidate, webView.settings.userAgentString, null,
+                    mime?.takeIf { it.isNotBlank() }, webView.url, title?.takeIf { it.isNotBlank() } ?: webView.title)
+            }
+        }
+    }
+
+    private fun installLongPressVideoDownload(view: WebView?) {
+        val target = view ?: return
+        val script = "(function(){if(window.__gfLongPressDownloadInstalled)return;window.__gfLongPressDownloadInstalled=true;" +
+          "var timer=null,fired=false,startX=0,startY=0;" +
+          "function bind(v){if(v.__gfLongPressBound)return;v.__gfLongPressBound=true;" +
+          "v.addEventListener('contextmenu',function(e){if(fired){e.preventDefault();e.stopPropagation();fired=false;}},true);" +
+          "v.addEventListener('touchstart',function(e){if(!e.touches||!e.touches.length)return;var t=e.touches[0];startX=t.clientX;startY=t.clientY;fired=false;clearTimeout(timer);" +
+          "timer=setTimeout(function(){var src=v.currentSrc||v.src||'';if(!src)return;fired=true;try{window.GFPlaysDownload.downloadCurrentVideo(src,document.title,'');}catch(_){}},700);},{passive:true});" +
+          "['touchend','touchcancel'].forEach(function(n){v.addEventListener(n,function(){clearTimeout(timer);},{passive:true});});" +
+          "v.addEventListener('touchmove',function(e){if(!e.touches||!e.touches.length)return;var t=e.touches[0];if(Math.abs(t.clientX-startX)>12||Math.abs(t.clientY-startY)>12)clearTimeout(timer);},{passive:true});" +
+          "v.addEventListener('mousedown',function(e){if(e.button!==0)return;fired=false;clearTimeout(timer);timer=setTimeout(function(){var src=v.currentSrc||v.src||'';if(!src)return;fired=true;try{window.GFPlaysDownload.downloadCurrentVideo(src,document.title,'');}catch(_){}},700);});" +
+          "['mouseup','mouseleave'].forEach(function(n){v.addEventListener(n,function(){clearTimeout(timer);});});}" +
+          "function scan(){document.querySelectorAll('video').forEach(bind);document.querySelectorAll('iframe').forEach(function(f){try{if(f.contentDocument)f.contentDocument.querySelectorAll('video').forEach(bind);}catch(_){}});}" +
+          "scan();new MutationObserver(scan).observe(document.documentElement,{childList:true,subtree:true});})();";
+        target.evaluateJavascript(script, null)
+    }
+
     private fun showSplash() {
         val splash = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setBackgroundColor(Color.rgb(8, 9, 18)); alpha = 0f }
         splash.addView(android.widget.ImageView(this).apply { setImageResource(R.drawable.ic_gfplays); scaleType = android.widget.ImageView.ScaleType.FIT_CENTER }, LinearLayout.LayoutParams(dp(132), dp(132)))
@@ -94,6 +133,7 @@ class MainActivity : ComponentActivity() {
 
     private fun setupBrowser() {
         webView = WebView(this)
+        webView.addJavascriptInterface(OnlineVideoDownloadBridge(), "GFPlaysDownload")
         webView.settings.javaScriptEnabled = true
         webView.settings.domStorageEnabled = true
         webView.settings.mediaPlaybackRequiresUserGesture = false
@@ -139,6 +179,7 @@ class MainActivity : ComponentActivity() {
         webView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
+                installLongPressVideoDownload(view)
                 if (url != null && Uri.parse(url).host?.let { it == trustedSiteHost || it.endsWith(".$trustedSiteHost") } == true) {
                     view.evaluateJavascript("""
                         (function(){
